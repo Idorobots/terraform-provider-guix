@@ -6,5 +6,5 @@ partition: tf-ecosystem
 summary:
   owner: SpartanWorks
   description: |
-    Terraform provider for Guix System images and manually commissioned hosts
+    OpenTofu provider for Guix System images and manually commissioned hosts
   visibility: public

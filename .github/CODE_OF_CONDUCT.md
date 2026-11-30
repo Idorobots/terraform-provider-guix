@@ -1,5 +1,10 @@
 # Code of Conduct
 
-HashiCorp Community Guidelines apply to you when interacting with the community here on GitHub and contributing code.
+Be respectful and constructive when participating in issues, pull requests, and
+other project discussions. Welcome contributors of all backgrounds, focus feedback
+on the work, and respect others' privacy. Harassment, discrimination, threats, and
+personal attacks are not acceptable.
 
-Please read the full text at https://www.hashicorp.com/community-guidelines
+Report conduct concerns to the project maintainer, [@Idorobots](https://github.com/Idorobots).
+The maintainer is responsible for moderation and may remove inappropriate content
+or restrict participation to keep the community welcoming.

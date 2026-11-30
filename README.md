@@ -409,7 +409,7 @@ created from configuration rather than imported.
 
 ## Development
 
-Use Go >= 1.25.8 and install `tofu` on PATH. This repository uses the Terraform
+Use Go >= 1.26.0 and install `tofu` on PATH. This repository uses the Terraform
 Plugin Framework and the standard provider protocol, which OpenTofu supports.
 
 ```shell
