@@ -48,7 +48,7 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 		wantCalls       int
 	}{
 		{name: "discoverable", create: true, address: "192.0.2.1", wantCalls: 1},
-		{name: "discoverable with pending blueprint", create: true, pending: true, address: "192.0.2.1", wantCalls: 1},
+		{name: "discoverable with pending sources", create: true, pending: true, address: "192.0.2.1", wantCalls: 1},
 		{name: "unavailable", create: true, resolveError: discovery.ErrUnavailable, wantSummary: "Manual commissioning required", wantCalls: 1},
 		{name: "discovery timeout", create: true, resolveError: context.DeadlineExceeded, wantSummary: "Host discovery unavailable", wantCalls: 1},
 		{name: "discovery failure", create: true, resolveError: errors.New("Avahi is not installed"), wantSummary: "Host discovery unavailable", wantCalls: 1},
@@ -59,7 +59,7 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 		{name: "destroy", destroy: true, address: "192.0.2.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &HostResource{}
+			r := &MachineResource{}
 			resolver := &planResolver{address: tc.address, err: tc.resolveError}
 			if !tc.unconfigured {
 				r.client = &Client{Resolver: resolver}
@@ -67,12 +67,12 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 			state := hostState(t, r)
 			plan := tfsdk.Plan(state)
 			if tc.unknownHostname {
-				if diagnostics := plan.SetAttribute(t.Context(), path.Root("hostname"), types.StringUnknown()); diagnostics.HasError() {
+				if diagnostics := plan.SetAttribute(t.Context(), path.Root("host_name"), types.StringUnknown()); diagnostics.HasError() {
 					t.Fatal(diagnostics)
 				}
 			}
 			if tc.pending {
-				if diagnostics := plan.SetAttribute(t.Context(), path.Root("blueprint"), types.ObjectUnknown(objectAttributeTypes(t, blueprintSchema().GetType()))); diagnostics.HasError() {
+				if diagnostics := plan.SetAttribute(t.Context(), path.Root("sources"), types.StringUnknown()); diagnostics.HasError() {
 					t.Fatal(diagnostics)
 				}
 			}
@@ -111,7 +111,7 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 				}
 				return
 			}
-			for _, text := range []string{"reconciles its blueprint", "boot a Guix System", "mDNS", "SSH", "create timeout"} {
+			for _, text := range []string{"reconciles its configuration", "boot a Guix System", "mDNS", "SSH", "create timeout"} {
 				if !strings.Contains(warning.Detail(), text) {
 					t.Fatalf("warning missing %q: %s", text, warning.Detail())
 				}
@@ -123,17 +123,17 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 	}
 }
 
-func TestLeafBlueprintSchemas(t *testing.T) {
-	for _, r := range []resource.Resource{&HostResource{}, &ImageResource{}} {
+func TestConsumerSchemas(t *testing.T) {
+	for _, r := range []resource.Resource{&MachineResource{}, &ImageResource{}} {
 		var response resource.SchemaResponse
 		r.Schema(t.Context(), resource.SchemaRequest{}, &response)
-		if !response.Schema.Attributes["blueprint"].IsRequired() {
-			t.Fatal("blueprint must be required")
+		if !response.Schema.Attributes["channels"].IsRequired() {
+			t.Fatal("channels must be required")
 		}
 		if response.Schema.Attributes["system"] == nil {
 			t.Fatal("leaf architecture is missing")
 		}
-		for _, name := range []string{"image", "configuration", "channels", "source_files", "secrets", "bootstrap_image", "bootstrap_image_path"} {
+		for _, name := range []string{"blueprint", "configuration", "source_files", "bootstrap_image", "bootstrap_image_path"} {
 			if _, exists := response.Schema.Attributes[name]; exists {
 				t.Fatalf("legacy host input %q is still present", name)
 			}

@@ -22,15 +22,19 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
-var _ resource.ResourceWithConfigure = &HostResource{}
-var _ resource.ResourceWithModifyPlan = &HostResource{}
-var _ resource.ResourceWithImportState = &HostResource{}
+var _ resource.ResourceWithConfigure = &MachineResource{}
+var _ resource.ResourceWithModifyPlan = &MachineResource{}
+var _ resource.ResourceWithImportState = &MachineResource{}
 
-type HostResource struct{ client *Client }
-type HostModel struct {
+type MachineResource struct{ client *Client }
+type MachineModel struct {
 	ID                 types.String `tfsdk:"id"`
-	Hostname           types.String `tfsdk:"hostname"`
-	Blueprint          types.Object `tfsdk:"blueprint"`
+	Hostname           types.String `tfsdk:"host_name"`
+	Sources            types.String `tfsdk:"sources"`
+	Channels           types.String `tfsdk:"channels"`
+	OS                 types.String `tfsdk:"os"`
+	Machine            types.String `tfsdk:"machine"`
+	Secrets            types.String `tfsdk:"secrets"`
 	System             types.String `tfsdk:"system"`
 	SSH                types.Object `tfsdk:"ssh"`
 	Timeouts           types.Object `tfsdk:"timeouts"`
@@ -46,16 +50,14 @@ type TimeoutsModel struct {
 	Update types.String `tfsdk:"update"`
 }
 
-func NewHostResource() resource.Resource { return &HostResource{} }
-func (*HostResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_host"
+func NewMachineResource() resource.Resource { return &MachineResource{} }
+func (*MachineResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_machine"
 }
-func (*HostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	attrs := map[string]schema.Attribute{}
-	attrs["blueprint"] = blueprintSchema()
-	attrs["system"] = systemSchema(false)
+func (*MachineResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	attrs := consumerAttributes("machine")
 	attrs["id"] = computedString("Stable hostname-based identity.", true)
-	attrs["hostname"] = schema.StringAttribute{Required: true, MarkdownDescription: "mDNS hostname ending in .local. Changing it replaces the tracked host.", Validators: []validator.String{stringCheck("mDNS hostname ending in .local")}, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}}
+	attrs["host_name"] = schema.StringAttribute{Required: true, MarkdownDescription: "mDNS hostname ending in .local. Changing it replaces the tracked machine.", Validators: []validator.String{stringCheck("mDNS hostname ending in .local")}, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}}
 	attrs["ssh"] = sshSchema()
 	attrs["timeouts"] = schema.SingleNestedAttribute{Optional: true, MarkdownDescription: "Operation deadlines. Defaults: create 45m, read 30s, update 30m. An unreachable host is absent after the read deadline.", Attributes: map[string]schema.Attribute{
 		"create": schema.StringAttribute{Optional: true, MarkdownDescription: "Commissioning and initial reconciliation timeout.", Validators: []validator.String{stringCheck("positive duration")}},
@@ -68,7 +70,7 @@ func (*HostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 	attrs["deployment_revision"] = computedString("Source digest of the last successful reconciliation.", false)
 	resp.Schema = schema.Schema{MarkdownDescription: "A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy only forgets the host.", Attributes: attrs}
 }
-func (r *HostResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *MachineResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
 	}
@@ -101,7 +103,7 @@ func hostTimeout(ctx context.Context, object types.Object, operation string) (ti
 
 // Wait retries only reachability failures; authentication, host keys, malformed
 // responses and broken tooling are surfaced immediately without discarding state.
-func (r *HostResource) wait(ctx context.Context, hostname string, d guix.Destination, expected string) (guix.Destination, string, error) {
+func (r *MachineResource) wait(ctx context.Context, hostname string, d guix.Destination, expected string) (guix.Destination, string, error) {
 	for {
 		if ctx.Err() != nil {
 			return d, "", fmt.Errorf("%w: %s", discovery.ErrUnavailable, hostname)
@@ -136,14 +138,26 @@ func (r *HostResource) wait(ctx context.Context, hostname string, d guix.Destina
 	}
 }
 
-func (r *HostResource) reconcile(ctx context.Context, model *HostModel, operation string, cachedSystem ...string) diag.Diagnostics {
+func (m MachineModel) source() (guix.Source, bool, diag.Diagnostics) {
+	return consumerSource(m.Sources, m.Channels, m.System, m.OS, m.Machine, "machine")
+}
+
+func (*MachineResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var m MachineModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(validateSpecifications(m.OS, m.Machine, "machine")...)
+	}
+}
+
+func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, operation string, cachedSystem ...string) diag.Diagnostics {
 	d, diagnostics := destination(ctx, model.SSH, r.client.SSH)
-	s, known, sourceDiagnostics := blueprintSource(ctx, model.Blueprint, model.System, "machine")
+	s, known, sourceDiagnostics := model.source()
 	diagnostics.Append(sourceDiagnostics...)
-	secrets, secretsKnown, secretDiagnostics := blueprintSecrets(ctx, model.Blueprint)
+	secrets, secretsKnown, secretDiagnostics := consumerSecrets(model.Secrets)
 	diagnostics.Append(secretDiagnostics...)
 	if (!known || !secretsKnown) && !diagnostics.HasError() {
-		diagnostics.AddError("Unknown Guix host inputs", "The selected blueprint specification, channels, source files, system and attached secrets inputs must be known before reconciliation.")
+		diagnostics.AddError("Unknown Guix machine inputs", "The selected specification, channels, sources, system and secrets must be known before reconciliation.")
 	}
 	duration, timeoutDiagnostics := hostTimeout(ctx, model.Timeouts, operation)
 	diagnostics.Append(timeoutDiagnostics...)
@@ -152,7 +166,7 @@ func (r *HostResource) reconcile(ctx context.Context, model *HostModel, operatio
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
-	if hasSecrets(model.Blueprint) {
+	if hasSecrets(model.Secrets) {
 		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
 			diagnostics.AddError("Guix secrets extension unavailable", err.Error())
 			return diagnostics
@@ -199,8 +213,8 @@ func (r *HostResource) reconcile(ctx context.Context, model *HostModel, operatio
 	return diagnostics
 }
 
-func (r *HostResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var model HostModel
+func (r *MachineResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var model MachineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -210,8 +224,8 @@ func (r *HostResource) Create(ctx context.Context, req resource.CreateRequest, r
 		resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 	}
 }
-func (r *HostResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var model, old HostModel
+func (r *MachineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var model, old MachineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
 	if resp.Diagnostics.HasError() {
@@ -219,17 +233,19 @@ func (r *HostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	if hostNeedsReconcile(ctx, model, old) {
 		cached := ""
-		if s, known, diagnostics := blueprintSource(ctx, model.Blueprint, model.System, "machine"); known && !diagnostics.HasError() && s.Digest() == old.DeploymentRevision.ValueString() {
+		if s, known, diagnostics := model.source(); known && !diagnostics.HasError() && s.Digest() == old.DeploymentRevision.ValueString() {
 			cached = old.DeployedSystem.ValueString()
 		}
 		resp.Diagnostics.Append(r.reconcile(ctx, &model, "update", cached)...)
+	} else {
+		model.IPv4, model.SystemPath, model.DeployedSystem, model.DeploymentRevision = old.IPv4, old.SystemPath, old.DeployedSystem, old.DeploymentRevision
 	}
 	if !resp.Diagnostics.HasError() {
 		resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 	}
 }
-func (r *HostResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var model HostModel
+func (r *MachineResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var model MachineModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -262,16 +278,16 @@ func (r *HostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }
-func (r *HostResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *MachineResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
 	}
-	var model HostModel
+	var model MachineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	_, _, diagnostics := blueprintSource(ctx, model.Blueprint, model.System, "machine")
+	_, _, diagnostics := model.source()
 	resp.Diagnostics.Append(diagnostics...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -297,10 +313,10 @@ func (r *HostResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 				}
 			}
 		}
-		resp.Diagnostics.AddWarning("Manual commissioning required", "If the host is not already running, boot a Guix System installation. Ensure "+target+" is discoverable over mDNS and accepts SSH with the configured management key and pinned host key. Apply waits for this host until the create timeout, then reconciles its blueprint. Image builds are independent; add an explicit depends_on if bootstrap ordering is required.")
+		resp.Diagnostics.AddWarning("Manual commissioning required", "If the host is not already running, boot a Guix System installation. Ensure "+target+" is discoverable over mDNS and accepts SSH with the configured management key and pinned host key. Apply waits for this host until the create timeout, then reconciles its configuration. Image builds are independent; add an explicit depends_on if bootstrap ordering is required.")
 		return
 	}
-	var old HostModel
+	var old MachineModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -317,24 +333,24 @@ func (r *HostResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	}
 }
 
-func hostNeedsReconcile(ctx context.Context, plan, old HostModel) bool {
+func hostNeedsReconcile(ctx context.Context, plan, old MachineModel) bool {
 	return hostInputsChanged(ctx, plan, old) || !old.SystemPath.Equal(old.DeployedSystem)
 }
 
-func hostInputsChanged(ctx context.Context, plan, old HostModel) bool {
-	return hostPublicInputsChanged(ctx, plan, old) || !secretsEqual(plan.Blueprint, old.Blueprint)
+func hostInputsChanged(ctx context.Context, plan, old MachineModel) bool {
+	return hostPublicInputsChanged(ctx, plan, old) || !plan.Secrets.Equal(old.Secrets)
 }
 
-func hostPublicInputsChanged(ctx context.Context, plan, old HostModel) bool {
-	s, known, diagnostics := blueprintSource(ctx, plan.Blueprint, plan.System, "machine")
+func hostPublicInputsChanged(ctx context.Context, plan, old MachineModel) bool {
+	s, known, diagnostics := plan.source()
 	return diagnostics.HasError() || !known || !plan.SSH.Equal(old.SSH) || old.DeploymentRevision.ValueString() != s.Digest()
 }
-func (*HostResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
-func (*HostResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (*MachineResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
+func (*MachineResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if !discovery.ValidHostname(req.ID) {
 		resp.Diagnostics.AddError("Invalid import ID", "Use an mDNS hostname ending in .local.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("hostname"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("host_name"), req.ID)...)
 }

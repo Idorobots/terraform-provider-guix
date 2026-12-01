@@ -4,7 +4,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	testresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -78,9 +76,9 @@ func createTestImage(t *testing.T, r *ImageResource, private bool) tfsdk.State {
 	t.Helper()
 	var schema resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
-	model := ImageModel{Name: types.StringValue("test"), Blueprint: testBlueprint(t), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(map[string]string{"create": "1m", "update": "5ms", "read": "1m"})}
+	model := ImageModel{Name: types.StringValue("test"), Sources: testSources(t), OS: types.StringValue("fixture OS"), Channels: types.StringValue("fixture channels"), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(map[string]string{"create": "1m", "update": "5ms", "read": "1m"})}
 	if private {
-		model.Blueprint = privateBlueprint(t, types.StringValue("private"))
+		model.Secrets = types.StringValue("private")
 	}
 	plan := tfsdk.Plan{Schema: schema.Schema}
 	if d := plan.Set(t.Context(), &model); d.HasError() {
@@ -199,7 +197,7 @@ func TestImageInitialBuildDeadline(t *testing.T) {
 	r := &ImageResource{client: client}
 	var schema resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
-	model := ImageModel{Name: types.StringValue("test"), Blueprint: testBlueprint(t), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(map[string]string{"create": "5ms", "update": "1m"})}
+	model := ImageModel{Name: types.StringValue("test"), Sources: testSources(t), OS: types.StringValue("fixture OS"), Channels: types.StringValue("fixture channels"), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(map[string]string{"create": "5ms", "update": "1m"})}
 	plan := tfsdk.Plan{Schema: schema.Schema}
 	if d := plan.Set(t.Context(), &model); d.HasError() {
 		t.Fatal(d)
@@ -224,7 +222,7 @@ func TestImageFailedReprovisionRetainsPreviousArtifact(t *testing.T) {
 		t.Fatal(d)
 	}
 	plan := tfsdk.Plan(state)
-	if d := plan.SetAttribute(t.Context(), path.Root("blueprint"), privateBlueprint(t, types.StringValue("new private contents"))); d.HasError() {
+	if d := plan.SetAttribute(t.Context(), path.Root("secrets"), types.StringValue("new private contents")); d.HasError() {
 		t.Fatal(d)
 	}
 	if d := plan.SetAttribute(t.Context(), path.Root("timeouts"), imageTimeoutValues(map[string]string{"update": "1m"})); d.HasError() {
@@ -252,7 +250,8 @@ func TestAccImageOperationTimeouts(t *testing.T) {
 		return fmt.Sprintf(`
 provider "guix" { artifact_directory = %q }
 resource "guix_image" "test" {
-  blueprint = { os = %q, channels = "pinned" }
+  os = %q
+  channels = "pinned"
   timeouts = { create = %q, update = "1m", read = "1m" }
 }
 `, client.ArtifactDirectory, source, timeout)
@@ -283,45 +282,4 @@ resource "guix_image" "test" {
 		{Config: config("v3", "2m"), Check: check(3)},
 		{Config: config("v3", "2m"), PlanOnly: true, ExpectNonEmptyPlan: false},
 	}})
-}
-
-func TestImageTimeoutStateUpgrade(t *testing.T) {
-	r := &ImageResource{}
-	var schema resource.SchemaResponse
-	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
-	for _, timeout := range []string{`"4h"`, `null`} {
-		t.Run(timeout, func(t *testing.T) {
-			legacy := map[string]json.RawMessage{}
-			for name := range schema.Schema.Attributes {
-				legacy[name] = json.RawMessage("null")
-			}
-			legacy["id"] = json.RawMessage(`"11111111111111111111111111111111"`)
-			legacy["blueprint"] = json.RawMessage(`{"id":"blueprint-id","os":"blueprint OS","image":null,"machine":null,"channels":"blueprint channels","source_files":{"asset":"public asset"},"secrets":null}`)
-			delete(legacy, "timeouts")
-			legacy["build_timeout"] = json.RawMessage(timeout)
-			contents, _ := json.Marshal(legacy)
-			response := resource.UpgradeStateResponse{State: tfsdk.State{Schema: schema.Schema}}
-			r.UpgradeState(t.Context())[0].StateUpgrader(t.Context(), resource.UpgradeStateRequest{RawState: &tfprotov6.RawState{JSON: contents}}, &response)
-			if response.Diagnostics.HasError() {
-				t.Fatal(response.Diagnostics)
-			}
-			var upgraded ImageModel
-			if d := response.State.Get(t.Context(), &upgraded); d.HasError() {
-				t.Fatal(d)
-			}
-			want := 4 * time.Hour
-			if timeout == "null" {
-				want = 2 * time.Hour
-			}
-			for _, operation := range []string{"create", "update", "read"} {
-				duration, diagnostics := imageTimeout(t.Context(), upgraded.Timeouts, operation)
-				if diagnostics.HasError() || (operation != "read" && duration != want) || (operation == "read" && duration != 30*time.Second) {
-					t.Fatalf("state upgrade lost timeout %s: %v %v", operation, duration, diagnostics)
-				}
-			}
-			if upgraded.ID.ValueString() != "11111111111111111111111111111111" || !upgraded.Blueprint.Equal(testBlueprint(t)) {
-				t.Fatal("state upgrade lost image identity or blueprint")
-			}
-		})
-	}
 }

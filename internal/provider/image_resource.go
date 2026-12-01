@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/SpartanWorks/terraform-provider-guix/internal/guix"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -22,18 +22,20 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 )
 
 var _ resource.ResourceWithConfigure = &ImageResource{}
 var _ resource.ResourceWithModifyPlan = &ImageResource{}
-var _ resource.ResourceWithUpgradeState = &ImageResource{}
 
 type ImageResource struct{ client *Client }
 type ImageModel struct {
 	ID           types.String `tfsdk:"id"`
 	Name         types.String `tfsdk:"name"`
-	Blueprint    types.Object `tfsdk:"blueprint"`
+	Sources      types.String `tfsdk:"sources"`
+	Channels     types.String `tfsdk:"channels"`
+	OS           types.String `tfsdk:"os"`
+	Image        types.String `tfsdk:"image"`
+	Secrets      types.String `tfsdk:"secrets"`
 	System       types.String `tfsdk:"system"`
 	Target       types.String `tfsdk:"target"`
 	ImageType    types.String `tfsdk:"image_type"`
@@ -49,7 +51,7 @@ func (*ImageResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 	resp.TypeName = req.ProviderTypeName + "_image"
 }
 func (*ImageResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	attrs := map[string]schema.Attribute{"blueprint": blueprintSchema(), "system": systemSchema(false)}
+	attrs := consumerAttributes("image")
 	attrs["name"] = schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("image"), MarkdownDescription: "Operator-visible artifact label. Images appear under artifact_directory/<name>/<id>/, with separate generations for rebuilds.", Validators: []validator.String{stringCheck("artifact label (letters, digits, underscores and hyphens)")}}
 	attrs["id"] = computedString("Unique resource identity, owning an independent image GC root.", true)
 	attrs["image_type"] = schema.StringAttribute{Optional: true, MarkdownDescription: "Guix image type for an operating-system configuration, including types exported by pinned channels. Omit to use the pinned Guix default. An image specification determines its own layout, following native Guix behavior.", Validators: []validator.String{stringCheck("nonempty string")}}
@@ -63,31 +65,27 @@ func (*ImageResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 		"update": schema.StringAttribute{Optional: true, MarkdownDescription: "Image rebuild and provisioning timeout. The previous artifact is retained until the new image is ready.", Validators: []validator.String{stringCheck("positive duration")}},
 		"read":   schema.StringAttribute{Optional: true, MarkdownDescription: "Artifact existence and reference check timeout. Refresh does not build or checksum the image.", Validators: []validator.String{stringCheck("positive duration")}},
 	}}
-	resp.Schema = schema.Schema{Version: 1, MarkdownDescription: "Build a Guix System image with pinned channels, then provision attached private files outside the store using guix secrets image. FUSE mounts are preferred; Polkit authentication is requested when FUSE is unavailable. If provisioning fails, retain the clean image and warn that the declared secrets must be installed manually before booting. Input changes rebuild the image under the update deadline, retaining the previous artifact until success. Flash and boot the final artifact manually. Destroy deletes the owned private copy and releases its clean-image GC root.", Attributes: attrs}
+	resp.Schema = schema.Schema{MarkdownDescription: "Build a Guix System image with pinned channels, then provision attached private files outside the store using guix secrets image. FUSE mounts are preferred; Polkit authentication is requested when FUSE is unavailable. If provisioning fails, retain the clean image and warn that the declared secrets must be installed manually before booting. Input changes rebuild the image under the update deadline, retaining the previous artifact until success. Flash and boot the final artifact manually. Destroy deletes the owned private copy and releases its clean-image GC root.", Attributes: attrs}
 }
 
-func (*ImageResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
-	return map[int64]resource.StateUpgrader{0: {StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
-		var state map[string]json.RawMessage
-		if err := json.Unmarshal(req.RawState.JSON, &state); err != nil {
-			resp.Diagnostics.AddError("Upgrade image state", err.Error())
-			return
-		}
-		timeout := state["build_timeout"]
-		if len(timeout) == 0 || string(timeout) == "null" {
-			timeout = json.RawMessage(`"2h"`)
-		}
-		state["timeouts"], _ = json.Marshal(map[string]json.RawMessage{"create": timeout, "update": timeout, "read": json.RawMessage("null")})
-		delete(state, "build_timeout")
-		contents, err := json.Marshal(state)
-		if err == nil {
-			raw := tfprotov6.RawState{JSON: contents}
-			resp.State.Raw, err = raw.Unmarshal(resp.State.Schema.Type().TerraformType(ctx))
-		}
-		if err != nil {
-			resp.Diagnostics.AddError("Upgrade image state", err.Error())
-		}
-	}}}
+func (m ImageModel) source() (guix.Source, bool, diag.Diagnostics) {
+	s, known, diagnostics := consumerSource(m.Sources, m.Channels, m.System, m.OS, m.Image, "image")
+	if !m.Image.IsNull() && !m.Image.IsUnknown() && !m.ImageType.IsNull() && !m.ImageType.IsUnknown() {
+		diagnostics.AddAttributeError(path.Root("image_type"), "Conflicting image type", "image_type is only supported with os; an image specification determines its own layout.")
+	}
+	return s, known, diagnostics
+}
+
+func (*ImageResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var m ImageModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(validateSpecifications(m.OS, m.Image, "image")...)
+	if !m.Image.IsNull() && !m.Image.IsUnknown() && !m.ImageType.IsNull() && !m.ImageType.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(path.Root("image_type"), "Conflicting image type", "image_type is only supported with os; an image specification determines its own layout.")
+	}
 }
 
 func imageTimeout(ctx context.Context, object types.Object, operation string) (time.Duration, diag.Diagnostics) {
@@ -141,12 +139,12 @@ func (r *ImageResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation string) diag.Diagnostics {
 	var result diag.Diagnostics
-	s, known, diagnostics := blueprintSource(ctx, m.Blueprint, m.System, "image")
+	s, known, diagnostics := m.source()
 	result.Append(diagnostics...)
-	secrets, secretsKnown, secretDiagnostics := blueprintSecrets(ctx, m.Blueprint)
+	secrets, secretsKnown, secretDiagnostics := consumerSecrets(m.Secrets)
 	result.Append(secretDiagnostics...)
 	if (!known || !secretsKnown) && !result.HasError() {
-		result.AddError("Unknown Guix image inputs", "The selected blueprint specification, channels, source files, system and attached secrets inputs must be known before building.")
+		result.AddError("Unknown Guix image inputs", "The selected specification, channels, sources, system and secrets must be known before building.")
 	}
 	duration, timeoutDiagnostics := imageTimeout(ctx, m.Timeouts, operation)
 	result.Append(timeoutDiagnostics...)
@@ -155,7 +153,7 @@ func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
-	if hasSecrets(m.Blueprint) {
+	if hasSecrets(m.Secrets) {
 		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
 			result.AddError("Guix secrets extension unavailable", err.Error())
 			return result
@@ -189,13 +187,13 @@ func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation stri
 		result.AddError("Guix image build failed", err.Error())
 		return result
 	}
-	if hasSecrets(m.Blueprint) {
+	if hasSecrets(m.Secrets) {
 		var provisionedChecksum string
 		provisionedChecksum, err = r.client.Guix.ProvisionImage(ctx, s, secrets, m.ImageType.ValueString(), m.Target.ValueString(), store, root)
 		if err == nil {
 			checksum = provisionedChecksum
 		} else if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			result.AddWarning("Image secrets not provisioned", fmt.Sprintf("Secrets were not provisioned in the image. You must manually install the files declared in blueprint.secrets at their configured destinations before booting.\n\n%s", err))
+			result.AddWarning("Image secrets not provisioned", fmt.Sprintf("Secrets were not provisioned in the image. You must manually install the files declared in secrets at their configured destinations before booting.\n\n%s", err))
 			// Discard any failed output and retain the clean image.
 			if err = os.Remove(root); err == nil || errors.Is(err, os.ErrNotExist) {
 				err = os.Symlink(store, root)
@@ -276,7 +274,7 @@ func checkImage(m ImageModel) (bool, error) {
 	if err != nil || base != m.StorePath.ValueString() {
 		return false, fmt.Errorf("the base-image GC root no longer refers to the recorded clean image")
 	}
-	if !hasSecrets(m.Blueprint) || info.Mode()&os.ModeSymlink != 0 {
+	if !hasSecrets(m.Secrets) || info.Mode()&os.ModeSymlink != 0 {
 		resolved, err := filepath.EvalSymlinks(m.ArtifactPath.ValueString())
 		if errors.Is(err, os.ErrNotExist) {
 			return true, nil
@@ -301,6 +299,8 @@ func (r *ImageResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		if resp.Diagnostics.HasError() {
 			return
 		}
+	} else {
+		plan.ArtifactPath, plan.StorePath, plan.SHA256, plan.InputDigest = old.ArtifactPath, old.StorePath, old.SHA256, old.InputDigest
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if plan.ArtifactPath.Equal(old.ArtifactPath) {
@@ -316,9 +316,8 @@ func (r *ImageResource) Update(ctx context.Context, req resource.UpdateRequest, 
 }
 
 func imageInputsChanged(ctx context.Context, plan, old ImageModel) bool {
-	s, known, diagnostics := blueprintSource(ctx, plan.Blueprint, plan.System, "image")
-	previous, previousKnown, previousDiagnostics := blueprintSource(ctx, old.Blueprint, old.System, "image")
-	return !known || !previousKnown || diagnostics.HasError() || previousDiagnostics.HasError() || s.Digest() != previous.Digest() || !secretsEqual(plan.Blueprint, old.Blueprint) || !plan.Name.Equal(old.Name) || !plan.ImageType.Equal(old.ImageType) || !plan.Target.Equal(old.Target)
+	s, known, diagnostics := plan.source()
+	return !known || diagnostics.HasError() || s.ImageDigest(plan.Target.ValueString()) != old.InputDigest.ValueString() || !plan.Secrets.Equal(old.Secrets) || !plan.Name.Equal(old.Name) || !plan.ImageType.Equal(old.ImageType) || !plan.Target.Equal(old.Target)
 }
 func (*ImageResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
@@ -329,7 +328,7 @@ func (*ImageResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	_, _, diagnostics := blueprintSource(ctx, plan.Blueprint, plan.System, "image")
+	_, _, diagnostics := plan.source()
 	resp.Diagnostics.Append(diagnostics...)
 	if resp.Diagnostics.HasError() || req.State.Raw.IsNull() {
 		return
@@ -379,7 +378,7 @@ func releaseImage(m ImageModel) error {
 			if err != nil || link != m.StorePath.ValueString() {
 				return fmt.Errorf("unrecognized base-image GC root")
 			}
-		} else if info.Mode()&os.ModeSymlink == 0 && (!info.Mode().IsRegular() || !hasSecrets(m.Blueprint)) {
+		} else if info.Mode()&os.ModeSymlink == 0 && (!info.Mode().IsRegular() || !hasSecrets(m.Secrets)) {
 			return fmt.Errorf("expected an owned image file or symlink")
 		}
 	}

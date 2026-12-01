@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ func (v stringCheck) ValidateString(_ context.Context, req validator.StringReque
 		valid = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(s)
 	case "octal file mode":
 		valid = regexp.MustCompile(`^0[0-7]{3}$`).MatchString(s)
+	case "relative source path":
+		valid = guix.ValidSourcePath(s)
+	case "absolute secret destination":
+		valid = filepath.IsAbs(s) && filepath.Clean(s) == s && s != "/"
 	}
 	if !valid {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", "Expected "+string(v)+".")

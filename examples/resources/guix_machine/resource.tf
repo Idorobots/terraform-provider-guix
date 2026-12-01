@@ -1,6 +1,9 @@
-resource "guix_host" "server" {
-  hostname  = "server.local"
-  blueprint = guix_blueprint.server
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  sources   = guix_sources.server.path
+  secrets   = guix_secrets.server.expression
+  os        = file("${path.module}/system.scm")
+  channels  = file("${path.module}/channels-lock.scm")
   system    = "x86_64-linux"
 
   ssh = {

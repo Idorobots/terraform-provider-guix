@@ -19,7 +19,7 @@ Add this repository to your channels and pin its commit:
 ```
 
 Install with `guix pull -C channels.scm`. For Terraform, include the channel in
-`blueprint.channels` as well: the extension must be discoverable inside the
+each machine/image's `channels` as well: the extension must be discoverable inside the
 pinned `guix time-machine` environment. The provider checks this during apply
 before building an image or contacting a host for reconciliation. It does not
 bundle, extract, or inject extension code.
@@ -131,7 +131,9 @@ machines, and removing an entry does not delete an installed file.
 
 ## Terraform change tracking
 
-`guix_blueprint.secrets` contains the private Scheme expression directly. Inline
+`guix_secrets` constructs a private Scheme expression from `scheme` or structured
+`secret_file` blocks. Pass its sensitive `expression` output to `guix_machine`
+and `guix_image`, or supply their `secrets` argument directly. Inline
 contents change that expression naturally; no additional resource or digest is
 needed for Terraform-generated keys. Scheme is evaluated only during apply.
 Relative paths in provider-generated declarations use the Terraform working
@@ -143,7 +145,7 @@ Terraform does not observe files read only by Scheme. Use a built-in
 `lifecycle.replace_triggered_by` to regenerate its private artifact when external
 files change. This requests image replacement, not an in-place host update.
 For in-place host provisioning as well, include file revisions in a Scheme
-comment in `blueprint.secrets`, so ordinary Terraform input differences drive
+comment in the secrets expression, so ordinary Terraform input differences drive
 both consumers. See the complete [external secret file patterns](../README.md#external-secret-files),
 including reusable HCL examples. Neither pattern requires evaluating Scheme
 during planning or adding private inputs to a Guix derivation.

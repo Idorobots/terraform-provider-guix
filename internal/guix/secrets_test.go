@@ -113,7 +113,7 @@ func TestMissingSecretsExtensionHint(t *testing.T) {
 		return "", "unknown command", errors.New("unavailable")
 	})}
 	err := c.CheckSecrets(t.Context(), Source{Configuration: "system", Channels: "pinned"})
-	if err == nil || !strings.Contains(err.Error(), "blueprint.channels") || !strings.Contains(err.Error(), "guix pull") {
+	if err == nil || !strings.Contains(err.Error(), "channels") || !strings.Contains(err.Error(), "guix pull") {
 		t.Fatalf("missing installation hint: %v", err)
 	}
 }

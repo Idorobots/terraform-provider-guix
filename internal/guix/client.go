@@ -26,7 +26,7 @@ type Source struct {
 }
 
 func (s Source) Digest() string {
-	b, _ := json.Marshal(s)
+	b, _ := json.Marshal(struct{ Kind, Configuration, Channels, System, Files string }{s.Kind, s.Configuration, s.Channels, s.System, FilesDigest(s.Files)})
 	digest := sha256.Sum256(b)
 	return hex.EncodeToString(digest[:])
 }
@@ -38,9 +38,9 @@ func (s Source) ImageDigest(target string) string {
 		return s.Digest()
 	}
 	b, _ := json.Marshal(struct {
-		Source Source
+		Source string
 		Target string
-	}{s, target})
+	}{s.Digest(), target})
 	digest := sha256.Sum256(b)
 	return hex.EncodeToString(digest[:])
 }
@@ -212,7 +212,8 @@ func SchemeString(s string) string {
 			b.WriteString(`\t`)
 		default:
 			if r < 32 || r == 127 {
-				fmt.Fprintf(&b, `\x%x;`, r)
+				// Guile's default reader takes exactly two hexadecimal digits.
+				fmt.Fprintf(&b, `\x%02x`, r)
 			} else {
 				b.WriteRune(r)
 			}
@@ -254,12 +255,19 @@ func (c Client) Deploy(ctx context.Context, source Source, destination Destinati
 }
 
 func deploymentDefinition(source Source, dir string, destination Destination, identity string) (string, error) {
+	return sshDeploymentDefinition(source, dir, destination, identity, false)
+}
+
+func sshDeploymentDefinition(source Source, dir string, destination Destination, identity string, provisioning bool) (string, error) {
 	definition, err := specificationDefinition(source, dir)
 	if err != nil {
 		return "", err
 	}
 	if source.Kind == "image" {
 		return "", fmt.Errorf("host deployment requires a machine or OS specification")
+	}
+	if source.Kind == "machine" && !provisioning {
+		return definition + "(list specification)\n", nil
 	}
 	machineFields := `(operating-system specification)
   (environment managed-host-environment-type)`

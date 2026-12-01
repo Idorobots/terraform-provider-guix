@@ -1,468 +1,328 @@
 # Guix Provider for OpenTofu
 
-`SpartanWorks/guix` builds Guix System images and manages machines using mDNS discovery and `guix deploy` operations.
+`SpartanWorks/guix` builds Guix System images and manages machines using mDNS
+discovery and `guix deploy` operations.
 
 This project is vibe-coded. I strongly advise against using it for anything serious until further notice.
 
 | Resource | Purpose |
 | --- | --- |
-| [`guix_blueprint`](docs/resources/blueprint.md) | OS, image and machine specifications, pinned channels, sources and private secrets |
+| [`guix_sources`](docs/resources/sources.md) | Stage reusable, binary-safe public sources |
+| [`guix_secrets`](docs/resources/secrets.md) | Construct a reusable private secrets declaration |
 | [`guix_image`](docs/resources/image.md) | Build and provision a bootable image |
-| [`guix_host`](docs/resources/host.md) | Discover a running installation, expose its IPv4 address, and reconcile its configuration |
+| [`guix_machine`](docs/resources/machine.md) | Discover a running installation and reconcile its configuration |
 
 ## Requirements
 
-- A **Linux** runner with OpenTofu >= 1.6 (tested with 1.13.2).
-- Guix installed on the runner, a working Guix daemon, and access to the pinned
-  channels and their build dependencies. Guix 1.5 is the initial integration target.
+- A Linux runner with OpenTofu >= 1.6, Guix, a working Guix daemon, and access to
+  pinned channels and their build dependencies. Guix 1.5 is the integration target.
 - `avahi-resolve-host-name`, a running Avahi daemon and D-Bus, and multicast
-  connectivity to the hosts. A container needs access to these services and the
-  local multicast network; installing the CLI alone is insufficient.
-- Each host runs Guix System with DHCP/network access, Avahi, OpenSSH, and the
-  management public key authorized. Pin its SSH **host** public key separately.
-- The deployment user is root or has passwordless sudo. Management private keys
-  must be unencrypted, supplied as `ssh.private_key` or `ssh.identity_file`.
-  Secrets provisioning requires an already privileged SSH user.
+  connectivity to managed machines. Containers need access to these services and
+  the local multicast network.
+- Each machine runs Guix System with network access, Avahi, OpenSSH, and the
+  management public key authorized. Pin its SSH host public key separately.
+- Deployment uses root or passwordless sudo. Management keys must be unencrypted,
+  supplied as `ssh.private_key` or `ssh.identity_file`. Secret provisioning needs
+  an already privileged SSH user and remote coreutils, not remote Guile.
 - Image provisioning supports ext2/3/4 and Btrfs. Ext filesystems prefer FUSE
-  (`/dev/fuse` and a working `fusermount3` or `fusermount`). Kernel mounting uses
+  (`/dev/fuse` and working `fusermount3` or `fusermount`). Kernel mounting uses
   `pkexec` with a Polkit authentication agent for unprivileged callers.
-- Install the [Guix secrets channel](channel/README.md) and include it in pinned
-  blueprint channels when provisioning secrets. The extension is required on
-  the runner, not the target. Remote secrets copying uses SSH and coreutils.
+- Install the [secrets channel](channel/README.md) on the runner and include it
+  in each consumer's pinned channels when provisioning secrets. The extension
+  is not required on the managed machine.
 
 ## Workflow
 
-1. Put Scheme specifications, supporting files, and pinned channels in a
-   `guix_blueprint` (for example, `guix describe -f channels > channels-lock.scm`).
-2. Pass `blueprint = guix_blueprint.<name>` independently to images and hosts.
-   For bootstrap, add `depends_on = [guix_image.<name>]` to the host when image
-   creation should finish before the host starts waiting. Run `tofu apply`.
-3. While the apply is waiting, find the flashable image under
-   `.guix-artifacts/<name>/<image-id>/image` (or the configured `artifact_directory`).
-   Inspect `ls -l .guix-artifacts/controller/*/image` in another terminal, manually flash the
-   appropriate image to the intended disk, and boot the host.
-4. The provider discovers `<hostname>.local`, verifies the pinned SSH host key,
-   builds the desired system, provisions attached private files, and deploys if
-   the installed system differs.
-5. A dependent image can consume `guix_host.controller.ipv4_address`. OpenTofu
-   delays that image build until the controller is ready, all within one apply.
+1. Pin channels to commits, for example with `guix describe -f channels`.
+2. Stage supporting files with `guix_sources`; declare private files with
+   `guix_secrets` when needed.
+3. Configure each image or machine with its own channels, selected specification,
+   architecture, and references to the reusable sources and secrets.
+4. Build an image, manually flash its `artifact_path`, connect hardware and boot.
+5. Apply the machine resource. The provider discovers its `.local` name, verifies
+   pinned SSH, builds the desired system, provisions secrets and deploys if needed.
 
-The complete [two-host example](examples/two-hosts) combines `tls_private_key`,
-Guix SSH authorization, image builds, and an IP-dependent worker configuration.
+Images and machines are independent. Add `depends_on = [guix_image.<name>]` to
+the machine if its initial apply should wait for image creation. While apply
+waits, flash `.guix-artifacts/<name>/<image-id>/image` from another terminal.
+The [two-host example](examples/two-hosts) demonstrates a controller's discovered
+IP feeding a worker's image and machine configuration within one apply.
 
-Plans for new hosts check mDNS discovery and print a `Manual commissioning required`
-warning when the host is not discoverable or its hostname is unknown.
-An already discoverable host skips that warning; SSH access and the pinned host
-key are verified during apply. Discovery failures are reported separately.
-Existing-host updates and destroy plans do not emit this create-time warning.
-During apply, the provider also logs host commissioning instructions at INFO
-level (`TF_LOG_PROVIDER=INFO`). Image paths are available on the image resource
-and under the GC-root location above.
-
-Images and hosts independently consume a blueprint containing their channels,
-source files and specifications. A host can be managed without building an
-image, and an image can be built without declaring a host. Each leaf has its own
-`system` attribute, defaulting to `x86_64-linux`; set it explicitly for other
-architectures.
-
-### Lifecycle and state
-
-- **Blueprints are mutable descriptors.** They have stable identities, and do not
-  evaluate Scheme or perform builds or deployments. All three specifications may
-  be absent; each consumer validates its own requirements.
-- **Image changes rebuild in place.** Selected source, channels, supporting files,
-  image type, architecture, label or secrets declaration changes build a new
-  artifact generation while retaining the resource identity. The previous artifact
-  and its GC root are retained until the new generation succeeds, then released.
-  The clean base remains in the Guix store; provisioned copies live outside it
-  with mode 0600. Secret-only changes reuse the cached base derivation.
-- Each image owns a `base-image` GC-root symlink. Its adjacent `image` is the
-  flashable private copy, or a symlink to the base when no secrets are attached.
-  Destroy deletes the owned copy/symlink and releases the base root. Missing
-  artifacts or roots are rebuilt on the next apply. Keep the artifact directory
-  on persistent storage accessible to the runner. GC roots do not copy images
-  to other runners or artifact stores.
-- Image refresh checks artifact existence, file type/permissions and GC-root
-  references without reading or hashing image contents. The `sha256` attribute
-  records the checksum from the last successful build/provisioning operation.
-- **An offline host is absent.** After the read timeout (default 30 seconds), an
-  unreachable host is removed from state. The next apply waits for it again and
-  reconciles it. Authentication errors, host-key mismatches, malformed responses,
-  cancellation, and discovery-tool failures return errors and preserve state.
-- Changes to the host's selected blueprint specification, channels, supporting
-  files, architecture or SSH configuration reconcile it in place with `guix deploy`.
-- Secret-only host updates install files without building or reconfiguring the
-  system. Installation also runs on create when the installed system already
-  matches. Failed provisioning prevents subsequent Guix deployment.
-- Unused blueprint specifications and descriptor identities update leaf state
-  without rebuilding images or reconciling hosts.
-  Shared source files remain tracked by both consumers, even if a particular
-  expression does not load every file.
-- Refresh records both the observed system and the last successful deployment.
-  An out-of-band rollback schedules reconciliation on the next apply.
-- Destroying a host only forgets it. It does not shut down, wipe, or uninstall it.
-- An interrupted create can be retried: it inspects the existing installation and
-  deploys only when needed. Failed updates retain the prior successful state.
-
-### Image operation deadlines
-
-Configure image deadlines independently:
+## Public sources
 
 ```hcl
+resource "terraform_data" "source_revision" {
+  input = sha256(jsonencode({
+    for filename in fileset("${path.module}/hosts", "**") :
+    filename => filesha256("${path.module}/hosts/${filename}")
+  }))
+}
+
+resource "guix_sources" "server" {
+  source {
+    filename = "hosts/management.pub"
+    content  = tls_private_key.management.public_key_openssh
+  }
+  source_file {
+    filename = "hosts/server.scm"
+    path     = "${path.module}/hosts/server.scm"
+  }
+  source_file {
+    filename = "hosts/splash.png"
+    path     = "${path.module}/hosts/splash.png"
+  }
+  lifecycle {
+    replace_triggered_by = [terraform_data.source_revision]
+  }
+}
+
 resource "guix_image" "server" {
-  blueprint = guix_blueprint.server
-  timeouts = {
-    create = "4h"
-    update = "4h"
-    read   = "30s"
+  sources    = guix_sources.server.path
+  os         = "(load \"hosts/server.scm\")"
+  channels   = file("${path.module}/channels-lock.scm")
+  image_type = "efi-raw"
+}
+```
+
+`source` carries UTF-8 contents. `source_file` reads raw bytes during apply and
+can reference files created by another resource in the same apply. Preserve the
+relative tree required by imports and `local-file`. Names must be unique,
+normalized relative paths. The top-level driver names `specification.scm`,
+`configuration.scm`, `channels.scm`, `machines.scm`, and `identity` are reserved.
+
+The computed `path` is an absolute, content-addressed directory under
+`artifact_directory/sources`. Snapshots survive resource operations and are
+shared and retained when a descriptor is destroyed. Keep this directory on
+persistent runner storage. A missing snapshot removes the descriptor from state
+so the next apply can restage it. Each consumer copies its snapshot into a
+private operation workspace; generated drivers never mutate the shared tree.
+
+File references are refreshed during create/update. Use explicit lifecycle
+tracking for directory edits, including additions, removals and renames. Give
+independently targeted hosts separate tracker resources so one targeted apply
+does not consume another host's pending refresh. Descriptor identity is not a
+build input: replacing a descriptor with identical bytes does not rebuild an
+image or redeploy a machine.
+
+Consumers also accept plain directory paths or `tar.gz` archive filenames in
+`sources`. Archives contain the source tree at their root; links, special files,
+duplicate names and escaping paths are rejected. Directory inputs contain regular
+files. All supporting files participate in public input fingerprints, even if a
+particular expression does not load every file. External mutable paths should
+use explicit lifecycle triggers too.
+
+## Specifications and connections
+
+Each `guix_image` requires exactly one of `image` or `os`. Each `guix_machine`
+requires exactly one of `machine` or `os`. These are Scheme expressions, supplied
+inline, with `file()`/`templatefile()`, or through an explicit `(load "...")` or
+`(@ (module) binding)`. Bare filenames are not automatically loaded. Guix checks
+the resulting record type in the consumer's pinned channel environment.
+
+With `os`, `guix_machine` constructs a managed SSH machine using the discovered
+address, resource/provider SSH settings, and resource `system`. With `machine`,
+its supplied managed-SSH connection, identity, session and deployment policies
+are preserved. Resource SSH still controls reachability/system inspection and
+private file provisioning. Keep private keys in SSH settings or private secrets
+declarations rather than public specifications.
+
+```hcl
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  sources   = guix_sources.server.path
+  os        = "(load \"hosts/server.scm\")"
+  channels  = file("${path.module}/channels-lock.scm")
+  secrets   = guix_secrets.server.expression
+  system    = "x86_64-linux"
+  ssh = {
+    host_key    = tls_private_key.host.public_key_openssh
+    private_key = tls_private_key.management.private_key_openssh
   }
 }
 ```
 
-`create` covers the initial build and private-file provisioning (default `2h`).
-`update` covers rebuilding/reprovisioning on input changes (default `2h`).
-`read` bounds the lightweight artifact check (default `30s`). Durations must be
-positive; omitted fields use their defaults. Timeout-only edits do not rebuild.
-Rebuilds use `.guix-artifacts/<name>/<id>/<generation>/image`; always use the
-current `artifact_path` output when flashing. Failed or timed-out rebuilds retain
-the previous artifact. Explicit Terraform replacements such as `-replace` and
-`replace_triggered_by` invoke a new create and therefore use `timeouts.create`.
+`image_type` is valid only with `os`. Omit it for pinned Guix's default, or set
+an image-type name such as `efi-raw`. A native `image` determines its own layout.
+Custom image types belong in pinned channels under `gnu/system/images`, and
+custom platforms under `guix/platforms`. Adding a local source load path does not
+register definitions for Guix's channel-profile discovery.
 
-This replaces the former `build_timeout` argument. Update configurations to use
-`timeouts`; existing state is upgraded automatically, preserving its previous
-build deadline as both `create` and `update` without rebuilding the image.
+`system` defaults to `x86_64-linux`. Native foreign-system builds need emulation
+or offloading. On images, `target = "aarch64-linux-gnu"` requests cross-compilation
+with the runner's native build system; machines still build/deploy for `system`.
 
-### Management keys and host identity
-
-Generate management SSH keys with `tls_private_key` from the TLS provider. Pass
-`tls_private_key.management.public_key_openssh` directly into the blueprint's
-source bundle for `openssh-configuration`'s `authorized-keys`. Use the matching
-`private_key_openssh` for management connections. The TLS provider also exposes
-`public_key_fingerprint_sha256` for displaying or verifying the public key.
-Authorization changes take effect when the consuming Guix configurations are
-deployed.
-
-`ssh.host_key` is the server's own OpenSSH public key. Obtain it through a trusted
-commissioning channel, or provision its private half through `guix_blueprint.secrets`.
-It is verified by both inspection and Guix deployment. Management keys do not
-substitute for server identity. Private host keys are installed outside the Guix
-store. `tls_private_key` and `ssh.private_key` values are stored in OpenTofu
-state; use a suitably protected state backend. Temporary deployment identity files
-are mode 0600 and removed after the operation.
-
-### Private file provisioning
-
-`guix_blueprint.secrets` accepts sensitive Scheme source evaluating to a
-`secrets` record from `(guix secrets)`. Entries are `secret-file` records
-with a destination, source file or inline string/bytevector content, and a mode
-(default `#o600`). Pass the Scheme expression directly, or reuse one through
-Terraform locals, variables or templates:
+## Private file provisioning
 
 ```hcl
-resource "guix_blueprint" "server" {
-  os       = file("${path.module}/os.scm")
-  channels = file("${path.module}/channels-lock.scm")
-  secrets  = file("${path.module}/secrets.scm")
+resource "guix_secrets" "server" {
+  secret_file {
+    path    = "/etc/ssh/ssh_host_ed25519_key"
+    content = tls_private_key.host.private_key_openssh
+    mode    = "0600"
+  }
 }
 ```
 
-For example, `secrets.scm` may contain:
+Use unique normalized absolute destinations. Modes default to `0600`. The
+resource produces a sensitive `expression` without evaluating Scheme, building
+an artifact or contacting a machine. Each consumer evaluates it only while
+provisioning with its own pinned channels. Private declarations and data stay
+outside public source snapshots and build fingerprints.
+
+For native declarations, use `scheme` instead of `secret_file` blocks:
+
+```hcl
+resource "guix_secrets" "server" {
+  scheme = file("${path.module}/secrets.scm")
+}
+```
 
 ```scheme
 (use-modules (guix secrets))
-
 (secrets
   (files (list (secret-file
                  (source "private/identity")
                  (destination "/etc/example/identity")))))
 ```
 
-Private Scheme is excluded from `source_files` and public Guix build inputs and
-is evaluated only during apply. Relative sources and load expressions use the
-Terraform working directory; use `abspath()` in module-local templates. Inline
-secrets remain in sensitive Terraform state. Provisioning has no SOPS/age dependency.
-Terraform-generated keys interpolated into Scheme are already tracked: changing
-the key changes the expression, rebuilds image consumers and reprovisions host
-consumers in place.
+Consumers can also receive raw Scheme directly in `secrets`. Relative sources
+and load expressions use the OpenTofu working directory; use absolute paths in
+module-local templates. The channel supports inline strings/bytevectors or file
+references, with no SOPS/age dependency. Generated keys and inline contents are
+tracked naturally. Sensitive declarations, keys and SSH credentials remain in
+OpenTofu state; temporary private workspaces are removed after the operation.
 
-Install the [Guix secrets channel](channel/README.md) and include it in the
-blueprint's pinned channels. Apply fails with an installation hint if the
-extension is unavailable in that pinned environment. The provider invokes
-`guix secrets image` after the base image is built and `guix secrets deploy`
-before any required host deployment. These commands only install files: no
-activation hooks, service restarts, system reconfiguration or boot-time processing.
-Payloads use separate mode-0700 workspaces and mode-0600 files. They are never
-embedded in Scheme build expressions, command arguments or public source bundles.
+The provider checks extension availability before building/contacting a machine.
+It runs `guix secrets image` after building the clean image and `guix secrets
+deploy` before any required deployment. These commands install root-owned files;
+they do not activate services or reconfigure systems. Parent directories created
+for private files use `0700`. Writes reject symlink parents/leaves on images and
+are atomic per file. Removing a declaration or destroying a resource does not
+delete already installed remote files.
 
-If `guix secrets image` fails, the provider retains the clean image and emits a
-warning that the secrets were not provisioned. You must manually install the files
-declared in `blueprint.secrets` at their configured destinations before booting.
-Cancellation and failed running-host provisioning remain errors.
+If image provisioning fails, retain the clean image and warn that declared files
+must be installed manually before booting. Cancellation, deadlines, and failed
+running-machine provisioning remain errors. Failed machine provisioning prevents
+the subsequent deployment.
 
-Files are root-owned with declared modes; new private parent directories use
-0700. Image writes reject symlink parents/leaves. Running-host provisioning uses
-the effective machine's SSH connection, ordinary shell/coreutils operations and
-an already privileged user; permission failures are errors. It needs neither
-remote Guile nor a sudo fallback. Replacements are atomic per file. Removing the
-secrets declaration or destroying a blueprint/host does not delete remote files. Files installed
-before a later deployment failure remain installed; retrying re-applies the
-desired files. Terraform tracks changes to the secrets expression through the
-blueprint. Refresh observes the host system, not individual remote secrets.
-Keep external ciphertext preparation in a separate module and pass its encrypted
-output explicitly through `source_files`.
+### External secret files
 
-#### External secret files
-
-Terraform observes values read by its expressions and data sources. It cannot
-discover files read only by Scheme: changing `private/identity` in the example
-above leaves the `secrets` string unchanged. Use native Terraform/OpenTofu change
-tracking for such inputs.
-
-**Image replacement:** wrap file hashes in the built-in `terraform_data` resource
-and reference it from `lifecycle.replace_triggered_by`:
+OpenTofu cannot observe files read only by Scheme. For image replacement, use
+`terraform_data` with `input = filesha256(path)` and the image's
+`lifecycle.replace_triggered_by`. For in-place machine provisioning as well,
+include a revision comment in `guix_secrets.scheme`:
 
 ```hcl
-resource "terraform_data" "secret_files" {
-  input = {
-    identity = filesha256("${path.module}/private/identity")
-  }
-}
-
-resource "guix_image" "server" {
-  blueprint = guix_blueprint.server
-
-  lifecycle {
-    replace_triggered_by = [terraform_data.secret_files]
-  }
-}
-```
-
-The hash is recalculated during planning. Its change updates `terraform_data`,
-which replaces the image resource and provisions a fresh private artifact. The
-clean Guix base can still come from the cache. The hash need not be part of the
-blueprint or public build inputs, and `terraform_data` needs no extra provider.
-For a directory, `fileset()` plus `filesha256()` can form a map of file revisions;
-for another external system, a data source can supply its version or digest.
-
-**In-place host provisioning:** `replace_triggered_by` requests resource
-replacement, not a host update, and `depends_on` only controls ordering. To
-update both consumers without another provider attribute, include a revision
-comment in the private Scheme expression:
-
-```hcl
-resource "guix_blueprint" "server" {
-  os       = file("${path.module}/os.scm")
-  channels = file("${path.module}/channels-lock.scm")
-  secrets  = <<-SCM
+resource "guix_secrets" "server" {
+  scheme = <<-SCM
     ; identity revision: ${filesha256("${path.module}/private/identity")}
     ${file("${path.module}/secrets.scm")}
   SCM
 }
 ```
 
-The comment changes the Terraform input while leaving Scheme's meaning intact.
-This rebuilds image consumers and triggers only file provisioning on hosts when
-their public configuration is unchanged. It can be used instead of the image's
-`terraform_data` trigger when both consumers should react. Inline contents read
-with `file()` or `filebase64()` and interpolated into the declaration also cause
-ordinary input changes and need no separate revision.
+The comment changes the declaration while preserving its Scheme meaning. Images
+rebuild/reprovision; machines with unchanged public inputs only install files.
+Reading contents with `file()` directly in a `secret_file` entry also tracks
+changes, for files available during configuration evaluation. `depends_on` only
+controls ordering; timestamps would cause work on every apply.
 
-Files read by these functions must be available when Terraform evaluates the
-configuration. Hashes/revisions detect changes; a `timestamp()` trigger would
-instead cause an action on every apply, including when files are unchanged.
-See the [OpenTofu built-in resource documentation](https://opentofu.org/docs/language/resources/tf-data/)
-and [Terraform lifecycle reference](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#replace_triggered_by).
+## Lifecycle and state
 
-### Source bundles
+- Images retain identity when specifications, channels, public sources, image
+  type, architecture, label, target or secrets change. Each successful update
+  publishes a new generation before releasing the previous artifact and GC root.
+- `base-image` is the resource's independent GC-root symlink to its clean Guix
+  image. Adjacent `image` is a private mode-0600 provisioned copy, or a symlink
+  to the clean image. Destroy releases only owned files and roots. Secret-only
+  changes can reuse the cached clean derivation.
+- Image refresh checks existence, permissions and references without hashing or
+  building. `sha256` records the last completed build/provisioning checksum.
+  Missing artifacts/roots are rebuilt on the next apply.
+- Comparisons use last-applied public fingerprints, not the current contents of
+  a previous mutable source path. Secret contents do not enter those fingerprints.
+- Machines reconcile specification, channels, sources, architecture and SSH
+  changes in place. Secret-only changes reuse the last deployed system path and
+  install files without rebuilding/reconfiguring it, including already-matching
+  machines on create.
+- Refresh retains observed and successfully deployed system paths separately.
+  Out-of-band rollback schedules reconciliation. An interrupted create inspects
+  the live system and deploys only when necessary.
+- After the read timeout, an unreachable machine is absent and removed from
+  state. The next apply waits for it again. Authentication failures, host-key
+  mismatches, malformed responses, cancellation and broken discovery tooling
+  report errors and preserve state.
+- Destroying a machine only forgets it; it does not shut down, wipe or uninstall.
 
-Blueprint `os`, `image`, and `machine` are independently optional Scheme source
-strings evaluating to their respective Guix record types. Supply raw source,
-`file()`, `templatefile()`, or an explicit `(load "...")`; literal filenames are
-not loaded automatically. Each operation evaluates only its selected expression
-using the pinned Guix version:
+New-machine plans check mDNS and warn when manual commissioning is needed.
+Discovery failures are reported separately. Apply logs commissioning guidance at
+INFO level; an image path is available on its independent image resource.
 
-| Consumer | Preferred specification | Fallback | Missing-input error |
-| --- | --- | --- | --- |
-| `guix_image` | `blueprint.image` | `blueprint.os` | Neither is provided |
-| `guix_host` | `blueprint.machine` | `blueprint.os` | Neither is provided |
-
-A wrong result type is an error, not a reason to fall back. Unknown preferred
-values defer selection until resolved. Known missing inputs fail planning;
-Scheme result types are checked when the selected expression is evaluated.
-
-A host using `machine` builds the machine's operating system for comparison and
-deploys a single inherited machine record. The machine must use Guix's managed
-SSH environment. Its deployment policies, such as `build-locally?`, `authorize?`
-and `allow-downgrades?`, are preserved. The host's discovered address, effective
-host/provider SSH settings and leaf `system` override the corresponding machine
-fields; a supplied SSH session is cleared so those overrides take effect. With
-`os`, the provider constructs the SSH machine record itself. Keep private keys
-in SSH settings or the private `secrets` expression rather than public OS/image/machine source strings.
-
-`image_type` is optional. With an OS result, omitting it uses the pinned Guix
-version's default image type; setting it passes `--image-type` to Guix. With an
-image result, the specification determines its own format and layout, following
-native Guix behavior. Set `image_type = "efi-raw"` to select an EFI raw image
-explicitly when using an OS specification.
-
-`source_files` maps relative paths to contents, so changes to imported Scheme modules and local
-assets participate in OpenTofu planning. The provider creates an isolated
-workspace and adds it to the Guix load path. Relative assets should use Guix
-`local-file`. All needed files must be included explicitly; paths outside the
-bundle are not automatically tracked. The top-level names `specification.scm`, `configuration.scm`,
-`channels.scm`, `machines.scm`, and `identity` are reserved. Pin every channel to a
-commit to make builds and deployments reproducible.
-
-For a bundled file that returns an image or an OS, preserve its relative assets
-with an explicit load:
+### Operation deadlines
 
 ```hcl
-resource "guix_blueprint" "server" {
-  os       = "(load \"hosts/server.scm\")"
-  channels = file("${path.module}/channels-lock.scm")
-  source_files = {
-    "hosts/server.scm" = file("${path.module}/hosts/server.scm")
-    # Include supporting modules and assets at their relative paths.
-  }
+timeouts = {
+  create = "4h"
+  update = "4h"
+  read   = "30s"
 }
 ```
 
-### Custom image types and platforms
-
-Distribute custom image types and platforms through a Guix channel and include
-that channel, pinned to a commit, in `channels-lock.scm` alongside pinned Guix.
-`guix time-machine` creates and caches an isolated profile containing those
-channels; no global `guix pull` is needed on the runner.
-
-Use Guix's standard discovery layout in the channel repository:
-
-```text
-gnu/system/images/homelab.scm  # (gnu system images homelab), exporting image types
-guix/platforms/homelab.scm     # (guix platforms homelab), exporting custom platforms
-```
-
-For example, `gnu/system/images/homelab.scm` can export a minimal custom image
-type based on Guix's EFI image:
-
-```scheme
-(define-module (gnu system images homelab)
-  #:use-module (gnu image)
-  #:use-module (gnu system image)
-  #:export (homelab-image-type))
-
-(define homelab-image-type
-  (image-type
-    (inherit efi-raw-image-type)
-    (name 'homelab-efi-raw)))
-```
-
-```hcl
-resource "guix_blueprint" "homelab" {
-  os       = file("${path.module}/system.scm")
-  channels = file("${path.module}/channels-lock.scm")
-}
-
-resource "guix_image" "homelab" {
-  blueprint  = guix_blueprint.homelab
-  image_type = "homelab-efi-raw"
-  system     = "aarch64-linux"
-}
-```
-
-Guix discovers the exported types and platforms from the pinned channel profile.
-`image_type` matches an image-type record's `name`, not its Scheme binding name;
-`system` matches a platform record's `system` field. Built-in systems such as
-`aarch64-linux` need no custom platform. The blueprint's specifications define
-the operating system, image or machine, and its `source_files` supplies supporting modules and assets.
-Adding files to `source_files` makes them importable through `-L`, but does not
-register them for image/platform discovery inside a pinned channel profile.
-
-Publish definition changes to the channel and update its pinned commit to use
-them. Changes to blueprint `channels` rebuild consuming images and reconcile
-consuming hosts using those same channels.
-
-### Cross-compiling images
-
-Set `target = "aarch64-linux-gnu"` on `guix_image` to pass Guix's `--target`
-for the image build instead of `--system`. Guix builds the cross tools for the
-runner's native architecture. Set `system = "aarch64-linux"` independently on
-the host leaf for native host system builds and deployment. Changing `target`
-rebuilds the image under `timeouts.update`.
-
-The target applies only to image creation. Host reconciliation and `guix deploy`
-still build for `system` and require a native builder, offload, or emulation for
-that architecture.
+Image defaults are `2h`, `2h`, `30s`; machine defaults are `45m`, `30m`, `30s`.
+Durations must be positive. Timeout-only edits do not rebuild. Rebuilds use
+`.guix-artifacts/<name>/<id>/<generation>/image`; always flash the current
+`artifact_path`. Failed/timed-out updates retain the previous artifact.
+Explicit replacements use the create deadline.
 
 ### Import
 
-Configure provider-level SSH credentials and the host's pinned key, then run:
+Configure provider SSH, including the machine's pinned host key, then run:
 
 ```shell
-tofu import guix_host.controller controller.local
+tofu import guix_machine.controller controller.local
 ```
 
-The host must be reachable. Configure the required `blueprint = guix_blueprint.<name>`
-object and the correct `system` in the host block. Import adopts the observed
-system but does not infer its blueprint; the blueprint is populated from
-configuration on the next apply. Image artifacts and logical descriptors are
-created from configuration rather than imported.
+The machine must be reachable. Declare its channels, selected specification and
+correct system in configuration; import adopts the observed installation without
+inferring its desired configuration. Images and declarations are created from
+configuration rather than imported.
 
 ## Development
 
-Use Go >= 1.26.0 and install `tofu` on PATH. This repository uses the Terraform
-Plugin Framework and the standard provider protocol, which OpenTofu supports.
+Use Go >= 1.26.0 and OpenTofu on PATH. The Terraform Plugin Framework and provider
+protocol support both OpenTofu and Terraform.
 
 ```shell
 go install .
 go test ./...
 make testacc
 go vet ./...
+make test-channel
 make generate
 ```
 
-Acceptance tests run the real OpenTofu CLI against deterministic, injected
-Guix/discovery/SSH backends; they need no hardware or Guix daemon. Tests cover
-delayed discovery, import, in-place deployment, rollback drift, IP-dependent
-image rebuilds/replacement, operation deadlines, offline semantics, cancellation, and
-independent image ownership. Both `make testacc` and direct
-`TF_ACC=1 go test ./internal/provider` invocations default to `tofu` and
-`registry.opentofu.org/spartanworks/guix`. Set `TOFU=/absolute/path/to/tofu` to use
-a different OpenTofu binary. Documentation generation also honors `TOFU` and
-exports the schema with OpenTofu; it does not require or download Terraform.
+Acceptance tests run real OpenTofu against injected Guix/discovery/SSH backends,
+without hardware. They cover discovery, import, drift, dependent images,
+deadlines, independent artifacts, binary staging, secrets, source refresh and
+targeted isolation. `TF_ACC=1 go test ./internal/provider` defaults to `tofu` and
+`registry.opentofu.org/spartanworks/guix`. `TOFU` selects another OpenTofu binary.
+Documentation generation uses OpenTofu and does not download Terraform.
 
-The upstream test library retains its `TF_ACC_*` environment variable names.
-To run the Terraform compatibility check explicitly, set both the CLI path and
-registry hostname:
+To run a Terraform compatibility check, set `TF_ACC_TERRAFORM_PATH` and
+`TF_ACC_PROVIDER_HOST=registry.terraform.io`. The upstream test library retains
+its `TF_ACC_*` environment names. Real build/SSH tests are opt-in; see
+`internal/guix/integration_test.go` and `internal/remote/ssh_test.go`.
 
-```shell
-TF_ACC=1 TF_ACC_TERRAFORM_PATH=/absolute/path/to/terraform \
-  TF_ACC_PROVIDER_HOST=registry.terraform.io go test ./internal/provider
-```
-
-CI runs OpenTofu 1.13.2 as the primary CLI and Terraform 1.13.5 as a compatibility
-check. The HCL `terraform { ... }` block and `terraform-provider-guix` binary name
-are retained because OpenTofu uses the same configuration and provider conventions.
-
-To exercise actual Guix builds against your own configuration, see
-[`internal/guix/integration_test.go`](internal/guix/integration_test.go). Real-host
-SSH checks are opt-in in [`internal/remote/ssh_test.go`](internal/remote/ssh_test.go).
-To exercise a custom image type or platform, include its pinned channel in
-`GUIX_TEST_CHANNELS` and select it with `GUIX_TEST_IMAGE_TYPE` or `GUIX_TEST_SYSTEM`.
-
-To evaluate generated machine definitions against installed Guix without building
-an image or contacting a host, run:
+Evaluate generated definitions without building or contacting a host:
 
 ```shell
 GUIX_EVALUATION=1 go test ./internal/guix -run Specification
 ```
 
-These checks exercise inline and file-loaded OS/image/machine specifications,
-relative assets, connection overrides, policy inheritance and invalid specification diagnostics. They use the installed Guix; the
-opt-in full integration test uses the pinned channels supplied by the operator.
+These checks use installed Guix and cover inline/file-loaded specifications,
+relative assets, native machine connections and OS-generated SSH machines.
 
-For local OpenTofu development, configure a CLI development override in a
-`.tofurc` file. Use the directory reported by `go env GOBIN`; if that is empty,
-use the absolute path printed by `go env GOPATH`, followed by `/bin`:
+For local development, set `TF_CLI_CONFIG_FILE` to a file containing:
 
 ```hcl
 provider_installation {
@@ -473,34 +333,18 @@ provider_installation {
 }
 ```
 
-Set `TF_CLI_CONFIG_FILE` to that file. The development override loads the local
-binary when running `tofu plan`/`tofu apply`; it does not publish the provider to
-the registry. Initialize other providers (such as `hashicorp/tls`) separately if
-needed while this provider is unpublished.
+Use `go env GOBIN`, or `go env GOPATH` followed by `/bin`, for the installed binary
+directory. Development overrides load local binaries without registry publication;
+initialize other providers separately when this provider is unpublished.
 
-## Subprocess logs
+## Subprocess logs and architecture
 
-Guix build subprocess stdout and stderr stream as INFO provider logs, with
-`command`, `stream`, and `output` fields. Image builds explicitly use
-`--verbosity=3`, since Guix's default image verbosity suppresses builder logs.
-Enable them when applying:
+Guix subprocess stdout/stderr stream as INFO logs. Image builds request
+`--verbosity=3`. Enable `TF_LOG_PROVIDER=INFO` or set `TF_LOG=INFO` and
+`TF_LOG_PATH` to capture them. Private secrets subprocess output and command
+arguments are not logged.
 
-```shell
-TF_LOG=INFO TF_LOG_PATH="$PWD/tofu.log" tofu apply
-```
-
-Follow the log from another terminal with `tail -f tofu.log`. Output continues
-streaming beyond the provider's 64 KiB diagnostic capture limit. Command arguments
-and private `guix secrets` subprocess output are not logged.
-
-## Architecture
-
-- `internal/provider`: provider schemas and lifecycles.
-- `internal/guix`: pinned commands, source isolation, image retention, deployment.
-- `internal/discovery`: a small `Resolver` interface with an Avahi implementation.
+- `internal/provider`: schemas and resource lifecycles.
+- `internal/guix`: pinned commands, source isolation, artifacts and provisioning.
+- `internal/discovery`: `Resolver`, implemented with Avahi.
 - `internal/remote`: native Go SSH inspection with pinned host keys.
-
-Replacing Avahi with native Go mDNS requires implementing `Resolver.Resolve` and
-changing client construction, without altering resource lifecycles or HCL.
-Discovery backends return `discovery.ErrUnavailable` for reachability failures and
-ordinary errors for broken tooling or malformed responses.

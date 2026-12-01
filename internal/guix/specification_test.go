@@ -13,7 +13,7 @@ import (
 
 // Evaluate generated definitions with real Guix without building or contacting
 // hosts: GUIX_EVALUATION=1 go test ./internal/guix -run Specification
-func TestBlueprintSpecificationEvaluation(t *testing.T) {
+func TestSpecificationEvaluation(t *testing.T) {
 	if os.Getenv("GUIX_EVALUATION") != "1" {
 		t.Skip("set GUIX_EVALUATION=1 to evaluate specifications with installed Guix")
 	}
@@ -52,11 +52,11 @@ func TestBlueprintSpecificationEvaluation(t *testing.T) {
 		{"os", "os", "fixture-os", ""},
 		{"image", "image", "fixture-image", ""},
 		{"machine", "machine", "fixture-machine", ""},
-		{"invalid-os", "os", "42", "blueprint.os must evaluate"},
-		{"image-in-os-slot", "os", "fixture-image", "blueprint.os must evaluate"},
-		{"os-in-image-slot", "image", "fixture-os", "blueprint.image must evaluate"},
-		{"invalid-machine", "machine", "fixture-os", "blueprint.machine must evaluate"},
-		{"invalid-environment", "machine", "(machine (inherit fixture-machine) (environment #f))", "blueprint.machine must use"},
+		{"invalid-os", "os", "42", "os must evaluate"},
+		{"image-in-os-slot", "os", "fixture-image", "os must evaluate"},
+		{"os-in-image-slot", "image", "fixture-os", "image must evaluate"},
+		{"invalid-machine", "machine", "fixture-os", "machine must evaluate"},
+		{"invalid-environment", "machine", "(machine (inherit fixture-machine) (environment #f))", "machine must use"},
 	} {
 		for _, fromFile := range []bool{false, true} {
 			for _, operation := range []string{"build", "deploy"} {
@@ -73,7 +73,7 @@ func TestBlueprintSpecificationEvaluation(t *testing.T) {
 						source.Files = map[string]string{"hosts/spec.scm": source.Configuration, "hosts/fixture.txt": "asset"}
 						source.Configuration = `(load "hosts/spec.scm")`
 						if tc.name == "os" {
-							// Match the homelab blueprint: select an OS binding from a
+							// Select an OS binding from a
 							// bundled file whose final expression returns an image.
 							source.Files["hosts/spec.scm"] = prelude + "fixture-image"
 							source.Configuration = `(begin (load "hosts/spec.scm") fixture-os)`
@@ -89,7 +89,19 @@ func TestBlueprintSpecificationEvaluation(t *testing.T) {
 							check += `(define machines (load ` + SchemeString(filepath.Join(dir, "machines.scm")) + `))
 (define result (machine-operating-system (car machines)))
 (define config (machine-configuration (car machines)))
-(unless (and (string=? (machine-ssh-configuration-host-name config) "192.0.2.1")
+`
+							if tc.kind == "machine" {
+								check += `(unless (and (string=? (machine-ssh-configuration-host-name config) "ignored.example")
+             (string=? (machine-ssh-configuration-user config) "ignored")
+             (= (machine-ssh-configuration-port config) 2222)
+             (string=? (machine-ssh-configuration-host-key config) "ignored")
+             (string=? ((@@ (gnu machine ssh) machine-ssh-configuration-system) config) "riscv64-linux")
+             (string=? ((@@ (gnu machine ssh) machine-ssh-configuration-identity) config) "/ignored")
+             (eq? (machine-ssh-configuration-session config) 'ignored-session))
+  (error "native machine connection settings were overridden"))
+`
+							} else {
+								check += `(unless (and (string=? (machine-ssh-configuration-host-name config) "192.0.2.1")
              (string=? (machine-ssh-configuration-user config) "root")
              (= (machine-ssh-configuration-port config) 22)
              (string=? (machine-ssh-configuration-host-key config) "fixture-host-key")
@@ -98,6 +110,7 @@ func TestBlueprintSpecificationEvaluation(t *testing.T) {
              (not (machine-ssh-configuration-session config)))
   (error "host connection settings were not applied"))
 `
+							}
 							if tc.kind == "machine" {
 								check += `(unless (and (not (machine-ssh-configuration-build-locally? config))
              (not (machine-ssh-configuration-authorize? config))

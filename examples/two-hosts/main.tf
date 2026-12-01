@@ -25,44 +25,46 @@ resource "tls_private_key" "host" {
 }
 
 locals {
-  host_secrets = {
-    for name, key in tls_private_key.host : name => <<-SCM
-      (use-modules (guix secrets) (guix base64))
-      (secrets
-        (files (list (secret-file
-                       (destination "/etc/ssh/ssh_host_ed25519_key")
-                       (content (base64-decode "${base64encode(key.private_key_openssh)}"))))))
-    SCM
-  }
   channels = file("${path.module}/channels-lock.scm")
-  sources = {
-    "management.pub" = tls_private_key.management.public_key_openssh
-  }
   controller_configuration = templatefile("${path.module}/system.scm.tftpl", {
     hostname           = "controller"
     controller_address = "127.0.0.1"
   })
   worker_configuration = templatefile("${path.module}/system.scm.tftpl", {
     hostname           = "worker"
-    controller_address = guix_host.controller.ipv4_address
+    controller_address = guix_machine.controller.ipv4_address
   })
 }
 
-resource "guix_blueprint" "controller" {
-  os           = local.controller_configuration
-  channels     = local.channels
-  source_files = local.sources
-  secrets      = local.host_secrets["controller"]
+resource "guix_sources" "shared" {
+  source {
+    filename = "management.pub"
+    content  = tls_private_key.management.public_key_openssh
+  }
+}
+
+resource "guix_secrets" "host" {
+  for_each = tls_private_key.host
+  secret_file {
+    path    = "/etc/ssh/ssh_host_ed25519_key"
+    content = each.value.private_key_openssh
+  }
 }
 
 resource "guix_image" "controller" {
-  name      = "controller"
-  blueprint = guix_blueprint.controller
+  name     = "controller"
+  os       = local.controller_configuration
+  channels = local.channels
+  sources  = guix_sources.shared.path
+  secrets  = guix_secrets.host["controller"].expression
 }
 
-resource "guix_host" "controller" {
-  hostname   = "controller.local"
-  blueprint  = guix_blueprint.controller
+resource "guix_machine" "controller" {
+  host_name  = "controller.local"
+  os         = local.controller_configuration
+  channels   = local.channels
+  sources    = guix_sources.shared.path
+  secrets    = guix_secrets.host["controller"].expression
   depends_on = [guix_image.controller]
   ssh = {
     host_key    = tls_private_key.host["controller"].public_key_openssh
@@ -70,21 +72,20 @@ resource "guix_host" "controller" {
   }
 }
 
-resource "guix_blueprint" "worker" {
-  os           = local.worker_configuration
-  channels     = local.channels
-  source_files = local.sources
-  secrets      = local.host_secrets["worker"]
-}
-
 resource "guix_image" "worker" {
-  name      = "worker"
-  blueprint = guix_blueprint.worker
+  name     = "worker"
+  os       = local.worker_configuration
+  channels = local.channels
+  sources  = guix_sources.shared.path
+  secrets  = guix_secrets.host["worker"].expression
 }
 
-resource "guix_host" "worker" {
-  hostname   = "worker.local"
-  blueprint  = guix_blueprint.worker
+resource "guix_machine" "worker" {
+  host_name  = "worker.local"
+  os         = local.worker_configuration
+  channels   = local.channels
+  sources    = guix_sources.shared.path
+  secrets    = guix_secrets.host["worker"].expression
   depends_on = [guix_image.worker]
   ssh = {
     host_key    = tls_private_key.host["worker"].public_key_openssh
@@ -101,8 +102,8 @@ output "management_key" {
 
 output "addresses" {
   value = {
-    controller = guix_host.controller.ipv4_address
-    worker     = guix_host.worker.ipv4_address
+    controller = guix_machine.controller.ipv4_address
+    worker     = guix_machine.worker.ipv4_address
   }
 }
 
