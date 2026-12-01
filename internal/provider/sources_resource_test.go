@@ -220,7 +220,7 @@ func TestImageMutableSourcesCompareAppliedDigest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(old.Sources.ValueString(), "asset"), []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !imageInputsChanged(t.Context(), old, old) {
+	if !imageInputsChanged(old, old) {
 		t.Fatal("mutable source change lost by rereading the old path")
 	}
 }

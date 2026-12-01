@@ -141,8 +141,7 @@ func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation stri
 	var result diag.Diagnostics
 	s, known, diagnostics := m.source()
 	result.Append(diagnostics...)
-	secrets, secretsKnown, secretDiagnostics := consumerSecrets(m.Secrets)
-	result.Append(secretDiagnostics...)
+	secrets, secretsKnown := consumerSecrets(m.Secrets)
 	if (!known || !secretsKnown) && !result.HasError() {
 		result.AddError("Unknown Guix image inputs", "The selected specification, channels, sources, system and secrets must be known before building.")
 	}
@@ -294,7 +293,7 @@ func (r *ImageResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if imageInputsChanged(ctx, plan, old) {
+	if imageInputsChanged(plan, old) {
 		resp.Diagnostics.Append(r.build(ctx, &plan, "update")...)
 		if resp.Diagnostics.HasError() {
 			return
@@ -315,7 +314,7 @@ func (r *ImageResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 }
 
-func imageInputsChanged(ctx context.Context, plan, old ImageModel) bool {
+func imageInputsChanged(plan, old ImageModel) bool {
 	s, known, diagnostics := plan.source()
 	return !known || diagnostics.HasError() || s.ImageDigest(plan.Target.ValueString()) != old.InputDigest.ValueString() || !plan.Secrets.Equal(old.Secrets) || !plan.Name.Equal(old.Name) || !plan.ImageType.Equal(old.ImageType) || !plan.Target.Equal(old.Target)
 }
@@ -338,7 +337,7 @@ func (*ImageResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if imageInputsChanged(ctx, plan, old) {
+	if imageInputsChanged(plan, old) {
 		return
 	}
 	for name, value := range map[string]types.String{"artifact_path": old.ArtifactPath, "store_path": old.StorePath, "sha256": old.SHA256, "input_digest": old.InputDigest} {

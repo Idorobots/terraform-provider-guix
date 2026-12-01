@@ -27,9 +27,9 @@ func TestPrivateInputsKnownAndUnknown(t *testing.T) {
 		{"absent secrets", types.StringNull(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files, known, d := consumerSecrets(tc.content)
-			if d.HasError() || known != tc.known {
-				t.Fatalf("known=%t diagnostics=%v", known, d)
+			files, known := consumerSecrets(tc.content)
+			if known != tc.known {
+				t.Fatalf("known=%t, want %t", known, tc.known)
 			}
 			if known && files.Expression != tc.content.ValueString() {
 				t.Fatal("payload lost")

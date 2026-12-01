@@ -154,8 +154,7 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 	d, diagnostics := destination(ctx, model.SSH, r.client.SSH)
 	s, known, sourceDiagnostics := model.source()
 	diagnostics.Append(sourceDiagnostics...)
-	secrets, secretsKnown, secretDiagnostics := consumerSecrets(model.Secrets)
-	diagnostics.Append(secretDiagnostics...)
+	secrets, secretsKnown := consumerSecrets(model.Secrets)
 	if (!known || !secretsKnown) && !diagnostics.HasError() {
 		diagnostics.AddError("Unknown Guix machine inputs", "The selected specification, channels, sources, system and secrets must be known before reconciliation.")
 	}
@@ -231,7 +230,7 @@ func (r *MachineResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if hostNeedsReconcile(ctx, model, old) {
+	if hostNeedsReconcile(model, old) {
 		cached := ""
 		if s, known, diagnostics := model.source(); known && !diagnostics.HasError() && s.Digest() == old.DeploymentRevision.ValueString() {
 			cached = old.DeployedSystem.ValueString()
@@ -321,8 +320,8 @@ func (r *MachineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	needsReconcile := hostNeedsReconcile(ctx, model, old)
-	inputsChanged := hostPublicInputsChanged(ctx, model, old)
+	needsReconcile := hostNeedsReconcile(model, old)
+	inputsChanged := hostPublicInputsChanged(model, old)
 	for name, value := range map[string]types.String{"ipv4_address": old.IPv4, "system_path": old.SystemPath, "deployed_system": old.DeployedSystem, "deployment_revision": old.DeploymentRevision} {
 		if needsReconcile && (name != "ipv4_address" || inputsChanged) {
 			// This also requests reconciliation after an external rollback, when
@@ -333,15 +332,15 @@ func (r *MachineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	}
 }
 
-func hostNeedsReconcile(ctx context.Context, plan, old MachineModel) bool {
-	return hostInputsChanged(ctx, plan, old) || !old.SystemPath.Equal(old.DeployedSystem)
+func hostNeedsReconcile(plan, old MachineModel) bool {
+	return hostInputsChanged(plan, old) || !old.SystemPath.Equal(old.DeployedSystem)
 }
 
-func hostInputsChanged(ctx context.Context, plan, old MachineModel) bool {
-	return hostPublicInputsChanged(ctx, plan, old) || !plan.Secrets.Equal(old.Secrets)
+func hostInputsChanged(plan, old MachineModel) bool {
+	return hostPublicInputsChanged(plan, old) || !plan.Secrets.Equal(old.Secrets)
 }
 
-func hostPublicInputsChanged(ctx context.Context, plan, old MachineModel) bool {
+func hostPublicInputsChanged(plan, old MachineModel) bool {
 	s, known, diagnostics := plan.source()
 	return diagnostics.HasError() || !known || !plan.SSH.Equal(old.SSH) || old.DeploymentRevision.ValueString() != s.Digest()
 }

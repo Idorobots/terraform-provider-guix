@@ -21,8 +21,8 @@ func secretsSchema() schema.StringAttribute {
 	return schema.StringAttribute{Optional: true, Sensitive: true, MarkdownDescription: "Private Scheme secrets declaration, normally guix_secrets.<name>.expression. Evaluated only during provisioning, in the consumer's pinned channels, outside public Guix build inputs. Relative load/source paths use the OpenTofu working directory; use absolute paths for module-local files.", Validators: []validator.String{stringCheck("nonempty string")}}
 }
 func hasSecrets(value types.String) bool { return !value.IsNull() }
-func consumerSecrets(value types.String) (guix.SecretConfiguration, bool, diag.Diagnostics) {
-	return guix.SecretConfiguration{Expression: value.ValueString()}, !value.IsUnknown(), nil
+func consumerSecrets(value types.String) (guix.SecretConfiguration, bool) {
+	return guix.SecretConfiguration{Expression: value.ValueString()}, !value.IsUnknown()
 }
 
 type SecretsResource struct{}
