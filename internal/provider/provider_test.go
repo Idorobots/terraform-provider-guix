@@ -192,14 +192,14 @@ func TestProviderSchema(t *testing.T) {
 			t.Fatal(diagnostic.Detail)
 		}
 	}
-	for _, name := range []string{"guix_blueprint", "guix_image", "guix_host"} {
+	for _, name := range []string{"guix_sources", "guix_secrets", "guix_image", "guix_machine"} {
 		if response.ResourceSchemas[name] == nil {
 			t.Fatalf("missing %s", name)
 		}
 	}
 }
 
-func hostState(t *testing.T, r *HostResource) tfsdk.State {
+func hostState(t *testing.T, r *MachineResource) tfsdk.State {
 	t.Helper()
 	var schemaResponse resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &schemaResponse)
@@ -209,8 +209,8 @@ func hostState(t *testing.T, r *HostResource) tfsdk.State {
 	if !ok {
 		t.Fatal("SSH schema is not an object")
 	}
-	model := HostModel{
-		Blueprint: testBlueprint(t), System: types.StringValue("aarch64-linux"),
+	model := MachineModel{
+		Sources: testSources(t), OS: types.StringValue("fixture OS"), Channels: types.StringValue("fixture channels"), System: types.StringValue("aarch64-linux"),
 		ID: types.StringValue("node.local"), Hostname: types.StringValue("node.local"),
 		SSH:      types.ObjectNull(sshType.AttrTypes),
 		Timeouts: types.ObjectValueMust(map[string]attr.Type{"create": types.StringType, "read": types.StringType, "update": types.StringType}, map[string]attr.Value{"create": types.StringNull(), "read": types.StringValue("5ms"), "update": types.StringNull()}),
@@ -240,7 +240,7 @@ func TestHostRefreshFailureSemantics(t *testing.T) {
 				"user": types.StringNull(), "port": types.Int64Null(), "host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"), "identity_file": types.StringNull(),
 			})
 			backend.resolveError, backend.inspectError = tc.resolve, tc.inspect
-			r := &HostResource{client: client}
+			r := &MachineResource{client: client}
 			state := hostState(t, r)
 			response := resource.ReadResponse{State: state}
 			r.Read(t.Context(), resource.ReadRequest{State: state}, &response)
@@ -264,18 +264,14 @@ provider "guix" {
   artifact_directory = %q
   ssh = { host_key = "fake host key", private_key = "fake management key" }
 }
-resource "guix_host" "controller" {
-  hostname = "controller.local"
-  blueprint = {
-    os = %q
-    channels = "pinned"
-  }
+resource "guix_machine" "controller" {
+  host_name = "controller.local"
+  os = %q
+  channels = "pinned"
 }
 resource "guix_image" "worker" {
-  blueprint = {
-    os = guix_host.controller.ipv4_address
-    channels = "pinned"
-  }
+  os = guix_machine.controller.ipv4_address
+  channels = "pinned"
 }
 `, client.ArtifactDirectory, configuration)
 	}
@@ -290,15 +286,15 @@ resource "guix_image" "worker" {
 		}
 	}
 	testresource.Test(t, testresource.TestCase{ProtoV6ProviderFactories: factories(client), Steps: []testresource.TestStep{
-		{Config: config("v1"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_host.controller", "ipv4_address", "192.0.2.1"), check(1, 1))},
-		{ResourceName: "guix_host.controller", ImportState: true, ImportStateId: "controller.local", ImportStateVerify: true, ImportStateVerifyIgnore: []string{"blueprint", "system", "deployment_revision"}},
-		{PreConfig: func() { backend.mu.Lock(); backend.addressAfterDeploy = "192.0.2.4"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_host.controller", "ipv4_address", "192.0.2.4"), check(2, 2))},
+		{Config: config("v1"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_machine.controller", "ipv4_address", "192.0.2.1"), check(1, 1))},
+		{ResourceName: "guix_machine.controller", ImportState: true, ImportStateId: "controller.local", ImportStateVerify: true, ImportStateVerifyIgnore: []string{"os", "channels", "system", "deployment_revision"}},
+		{PreConfig: func() { backend.mu.Lock(); backend.addressAfterDeploy = "192.0.2.4"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_machine.controller", "ipv4_address", "192.0.2.4"), check(2, 2))},
 		{PreConfig: func() {
 			backend.mu.Lock()
 			backend.observed = "/gnu/store/00000000000000000000000000000000-system"
 			backend.mu.Unlock()
 		}, Config: config("v2"), Check: check(3, 2)},
-		{PreConfig: func() { backend.mu.Lock(); backend.address = "192.0.2.2"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_host.controller", "ipv4_address", "192.0.2.2"), check(3, 3))},
+		{PreConfig: func() { backend.mu.Lock(); backend.address = "192.0.2.2"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_machine.controller", "ipv4_address", "192.0.2.2"), check(3, 3))},
 		{PreConfig: func() {
 			roots, err := filepath.Glob(filepath.Join(client.ArtifactDirectory, "*", "*", "image"))
 			if err == nil {
@@ -322,12 +318,10 @@ func TestAccInterruptedHostCreate(t *testing.T) {
 	config := `provider "guix" {
   ssh = { host_key = "fake host key", private_key = "fake management key" }
 }
-resource "guix_host" "server" {
-  hostname = "server.local"
-  blueprint = {
-    os = "desired"
-    channels = "pinned"
-  }
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  os = "desired"
+  channels = "pinned"
 }`
 	testresource.Test(t, testresource.TestCase{ProtoV6ProviderFactories: factories(client), Steps: []testresource.TestStep{
 		{Config: config, ExpectError: regexp.MustCompile("connection lost after activation")},
@@ -342,7 +336,7 @@ resource "guix_host" "server" {
 	}})
 }
 
-func TestAccSharedBlueprintLifecycle(t *testing.T) {
+func TestAccSharedSourcesLifecycle(t *testing.T) {
 	client, backend := fakeClient(t)
 	config := func(imageConfiguration, system string) string {
 		return fmt.Sprintf(`
@@ -351,29 +345,34 @@ provider "guix" {
   ssh = { host_key = "fake host key", private_key = "fake management key" }
 }
 
-resource "guix_blueprint" "server" {
-  os = %q
-  channels = "pinned"
-  source_files = { asset = "image asset" }
+resource "guix_sources" "server" {
+  source {
+    filename = "asset"
+    content = "image asset"
+  }
 }
 resource "guix_image" "bootstrap" {
-  blueprint = guix_blueprint.server
+  sources = guix_sources.server.path
+  os = %q
+  channels = "pinned"
   system = %q
 }
-resource "guix_host" "server" {
-  hostname = "server.local"
-  blueprint = guix_blueprint.server
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  sources = guix_sources.server.path
+  os = %q
+  channels = "pinned"
   system = %q
 }
-`, client.ArtifactDirectory, imageConfiguration, system, system)
+`, client.ArtifactDirectory, imageConfiguration, system, imageConfiguration, system)
 	}
 	check := func(configuration, channels, system string, files map[string]string, builds, deployments int) testresource.TestCheckFunc {
 		return func(state *terraform.State) error {
-			host := state.RootModule().Resources["guix_host.server"].Primary.Attributes
+			host := state.RootModule().Resources["guix_machine.server"].Primary.Attributes
 			image := state.RootModule().Resources["guix_image.bootstrap"].Primary.Attributes
 			want := desired(guix.Source{Kind: "os", Configuration: configuration, Channels: channels, System: system, Files: files})
-			if host["id"] != "server.local" || host["system"] != system || host["deployed_system"] != want || host["blueprint.id"] != image["blueprint.id"] {
-				return fmt.Errorf("unexpected host blueprint state: %v; desired system %s", host, want)
+			if host["id"] != "server.local" || host["system"] != system || host["deployed_system"] != want || host["sources"] != image["sources"] {
+				return fmt.Errorf("unexpected machine source state; desired system %s", want)
 			}
 			backend.mu.Lock()
 			defer backend.mu.Unlock()
@@ -386,10 +385,10 @@ resource "guix_host" "server" {
 	testresource.Test(t, testresource.TestCase{ProtoV6ProviderFactories: factories(client), Steps: []testresource.TestStep{
 		{Config: config("image-v1", "aarch64-linux"), Check: check("image-v1", "pinned", "aarch64-linux", map[string]string{"asset": "image asset"}, 1, 1)},
 		{Config: config("image-v2", "riscv64-linux"), ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-			plancheck.ExpectResourceAction("guix_host.server", plancheck.ResourceActionUpdate),
+			plancheck.ExpectResourceAction("guix_machine.server", plancheck.ResourceActionUpdate),
 		}}, Check: check("image-v2", "pinned", "riscv64-linux", map[string]string{"asset": "image asset"}, 2, 2)},
 		{Config: config("image-v3", "aarch64-linux"), ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-			plancheck.ExpectResourceAction("guix_host.server", plancheck.ResourceActionUpdate),
+			plancheck.ExpectResourceAction("guix_machine.server", plancheck.ResourceActionUpdate),
 		}}, Check: check("image-v3", "pinned", "aarch64-linux", map[string]string{"asset": "image asset"}, 3, 3)},
 	}})
 }
@@ -402,18 +401,16 @@ provider "guix" {
   artifact_directory = %q
   ssh = { host_key = "fake host key", private_key = "fake management key" }
 }
-resource "guix_blueprint" "server" {
+resource "guix_image" "bootstrap" {
   os = "system"
   channels = "pinned"
-}
-resource "guix_image" "bootstrap" {
-  blueprint = guix_blueprint.server
   system = "aarch64-linux"
   %s
 }
-resource "guix_host" "server" {
-  hostname = "server.local"
-  blueprint = guix_blueprint.server
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  os = "system"
+  channels = "pinned"
   system = "aarch64-linux"
 }
 `, client.ArtifactDirectory, target)
@@ -452,7 +449,8 @@ func TestAccOptionalImageType(t *testing.T) {
 		return fmt.Sprintf(`
 provider "guix" { artifact_directory = %q }
 resource "guix_image" "server" {
-  blueprint = { image = "(image ...)", channels = "pinned" }
+  os = "(operating-system ...)"
+  channels = "pinned"
   %s
 }
 `, client.ArtifactDirectory, option)
@@ -500,7 +498,7 @@ func TestImageRootOwnership(t *testing.T) {
 	var schemaResponse resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &schemaResponse)
 	state := tfsdk.State{Schema: schemaResponse.Schema}
-	model := ImageModel{ID: types.StringValue("11111111111111111111111111111111"), ArtifactPath: types.StringValue(first), Blueprint: testBlueprint(t), System: types.StringValue("x86_64-linux"), ImageType: types.StringValue("efi-raw"), StorePath: types.StringValue("unused"), SHA256: types.StringValue("unused"), InputDigest: types.StringValue("unused"), Timeouts: imageTimeoutValues(nil)}
+	model := ImageModel{ID: types.StringValue("11111111111111111111111111111111"), ArtifactPath: types.StringValue(first), OS: types.StringValue("fixture OS"), Channels: types.StringValue("fixture channels"), System: types.StringValue("x86_64-linux"), ImageType: types.StringValue("efi-raw"), StorePath: types.StringValue("unused"), SHA256: types.StringValue("unused"), InputDigest: types.StringValue("unused"), Timeouts: imageTimeoutValues(nil)}
 	if diagnostics := state.Set(t.Context(), model); diagnostics.HasError() {
 		t.Fatal(diagnostics)
 	}

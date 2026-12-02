@@ -23,7 +23,7 @@ func specificationDefinition(source Source, dir string) (string, error) {
 	case "machine":
 		predicate, record = "machine?", "machine"
 	default:
-		return "", fmt.Errorf("unknown blueprint specification kind %q", kind)
+		return "", fmt.Errorf("unknown Guix specification kind %q", kind)
 	}
 	definition := `(use-modules (gnu system) (gnu image)
              (gnu machine) (gnu machine ssh)
@@ -31,15 +31,15 @@ func specificationDefinition(source Source, dir string) (string, error) {
 (define specification
   (read-operating-system ` + SchemeString(filepath.Join(dir, "specification.scm")) + `))
 (unless (` + predicate + ` specification)
-  (error "blueprint.` + kind + ` must evaluate to a Guix ` + record + ` record"))
+  (error "` + kind + ` must evaluate to a Guix ` + record + ` record"))
 `
 	if kind == "machine" {
 		definition += `(unless (and (eq? (machine-environment specification)
                          managed-host-environment-type)
              (machine-ssh-configuration? (machine-configuration specification)))
-  (error "blueprint.machine must use the managed SSH host environment"))
+  (error "machine must use the managed SSH host environment"))
 (unless (operating-system? (machine-operating-system specification))
-  (error "blueprint.machine must contain an operating-system"))
+  (error "machine must contain an operating-system"))
 `
 	}
 	return definition, nil

@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-func TestAccBlueprintDirectoryRefreshWithImageTarget(t *testing.T) {
+func TestAccSourcesDirectoryRefreshWithImageTarget(t *testing.T) {
 	client, backend := fakeClient(t)
 	directory := t.TempDir()
 	source := filepath.Join(directory, "host.scm")
@@ -24,7 +24,7 @@ func TestAccBlueprintDirectoryRefreshWithImageTarget(t *testing.T) {
 	}
 	write("host.scm", "version-one")
 	// Create both descriptors first, then refresh only the image's dependencies.
-	t.Setenv("TF_CLI_ARGS_plan", "-target=guix_image.server -target=guix_blueprint.sibling")
+	t.Setenv("TF_CLI_ARGS_plan", "-target=guix_image.server -target=guix_sources.sibling")
 	config := fmt.Sprintf(`
 provider "guix" { artifact_directory = %q }
 locals {
@@ -36,15 +36,19 @@ locals {
 }
 resource "terraform_data" "guix_sources" { input = local.source_digest }
 resource "terraform_data" "sibling_sources" { input = local.source_digest }
-resource "guix_blueprint" "server" {
-  image = "(@ (infra guix host) host-image)"
-  channels = "pinned"
-  source_files = { "host.scm" = file(%q) }
+resource "guix_sources" "server" {
+  source_file {
+    filename = "host.scm"
+    path = %q
+  }
   lifecycle { replace_triggered_by = [terraform_data.guix_sources] }
 }
-resource "guix_image" "server" { blueprint = guix_blueprint.server }
-resource "guix_blueprint" "sibling" {
+resource "guix_image" "server" {
+  sources = guix_sources.server.path
+  image = "(@ (infra guix host) host-image)"
   channels = "pinned"
+}
+resource "guix_sources" "sibling" {
   lifecycle { replace_triggered_by = [terraform_data.sibling_sources] }
 }
 `, client.ArtifactDirectory, directory, source)
@@ -52,15 +56,15 @@ resource "guix_blueprint" "sibling" {
 	check := func(builds int) testresource.TestCheckFunc {
 		return func(state *terraform.State) error {
 			resources := state.RootModule().Resources
-			blueprint := resources["guix_blueprint.server"].Primary
+			blueprint := resources["guix_sources.server"].Primary
 			image := resources["guix_image.server"].Primary
 			if resources["terraform_data.guix_sources"] == nil || resources["terraform_data.sibling_sources"] == nil {
 				return fmt.Errorf("missing per-blueprint source tracker")
 			}
 			if siblingID == "" {
-				siblingID = resources["guix_blueprint.sibling"].Primary.ID
+				siblingID = resources["guix_sources.sibling"].Primary.ID
 			}
-			if resources["guix_blueprint.sibling"].Primary.ID != siblingID {
+			if resources["guix_sources.sibling"].Primary.ID != siblingID {
 				return fmt.Errorf("image-only targeting replaced an unrelated blueprint")
 			}
 			if blueprint.ID == blueprintID {
@@ -73,7 +77,7 @@ resource "guix_blueprint" "sibling" {
 			if image.ID != imageID {
 				return fmt.Errorf("image was replaced instead of updated")
 			}
-			if blueprint.Attributes["image"] != "(@ (infra guix host) host-image)" {
+			if image.Attributes["image"] != "(@ (infra guix host) host-image)" {
 				return fmt.Errorf("module reference changed during refresh")
 			}
 			backend.mu.Lock()
@@ -85,7 +89,7 @@ resource "guix_blueprint" "sibling" {
 		}
 	}
 	replacement := testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-		plancheck.ExpectResourceAction("guix_blueprint.server", plancheck.ResourceActionDestroyBeforeCreate),
+		plancheck.ExpectResourceAction("guix_sources.server", plancheck.ResourceActionDestroyBeforeCreate),
 		plancheck.ExpectResourceAction("guix_image.server", plancheck.ResourceActionUpdate),
 	}}
 	testresource.Test(t, testresource.TestCase{ProtoV6ProviderFactories: factories(client), Steps: []testresource.TestStep{
@@ -107,14 +111,14 @@ resource "guix_blueprint" "sibling" {
 		}, ConfigPlanChecks: replacement, Check: check(2)},
 		{Config: config, PlanOnly: true, ExpectNonEmptyPlan: false},
 		// Refreshing server's tracker must not consume sibling's pending change.
-		{Config: config, PreConfig: func() { t.Setenv("TF_CLI_ARGS_plan", "-target=guix_blueprint.sibling") }, ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-			plancheck.ExpectResourceAction("guix_blueprint.sibling", plancheck.ResourceActionDestroyBeforeCreate),
+		{Config: config, PreConfig: func() { t.Setenv("TF_CLI_ARGS_plan", "-target=guix_sources.sibling") }, ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction("guix_sources.sibling", plancheck.ResourceActionDestroyBeforeCreate),
 		}}, Check: func(state *terraform.State) error {
 			resources := state.RootModule().Resources
-			if resources["guix_blueprint.sibling"].Primary.ID == siblingID {
+			if resources["guix_sources.sibling"].Primary.ID == siblingID {
 				return fmt.Errorf("targeted apply consumed the sibling's pending source refresh")
 			}
-			if resources["guix_blueprint.server"].Primary.ID != blueprintID {
+			if resources["guix_sources.server"].Primary.ID != blueprintID {
 				return fmt.Errorf("refreshing sibling replaced server")
 			}
 			backend.mu.Lock()

@@ -14,19 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
-
-func privateBlueprint(t *testing.T, content types.String) types.Object {
-	t.Helper()
-	var blueprint BlueprintModel
-	if d := testBlueprint(t).As(t.Context(), &blueprint, basetypes.ObjectAsOptions{}); d.HasError() {
-		t.Fatal(d)
-	}
-	blueprint.ID = types.StringUnknown()
-	blueprint.Secrets = content
-	return blueprintValue(t, blueprint)
-}
 
 func TestPrivateInputsKnownAndUnknown(t *testing.T) {
 	for _, tc := range []struct {
@@ -34,14 +22,14 @@ func TestPrivateInputsKnownAndUnknown(t *testing.T) {
 		content types.String
 		known   bool
 	}{
-		{"known expression with unknown blueprint identity", types.StringValue("private"), true},
+		{"known expression", types.StringValue("private"), true},
 		{"unknown expression", types.StringUnknown(), false},
 		{"absent secrets", types.StringNull(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files, known, d := blueprintSecrets(t.Context(), privateBlueprint(t, tc.content))
-			if d.HasError() || known != tc.known {
-				t.Fatalf("known=%t diagnostics=%v", known, d)
+			files, known := consumerSecrets(tc.content)
+			if known != tc.known {
+				t.Fatalf("known=%t, want %t", known, tc.known)
 			}
 			if known && files.Expression != tc.content.ValueString() {
 				t.Fatal("payload lost")
@@ -56,14 +44,14 @@ func TestHostSecretOnlyReconciliation(t *testing.T) {
 		"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
 		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
 	})
-	r := &HostResource{client: client}
+	r := &MachineResource{client: client}
 	state := hostState(t, r)
-	var old HostModel
+	var old MachineModel
 	if d := state.Get(t.Context(), &old); d.HasError() {
 		t.Fatal(d)
 	}
-	old.Blueprint = privateBlueprint(t, types.StringValue("; source revision v1\n(secrets)"))
-	s, _, _ := blueprintSource(t.Context(), old.Blueprint, old.System, "machine")
+	old.Secrets = types.StringValue("; source revision v1\n(secrets)")
+	s, _, _ := old.source()
 	backend.observed = desired(s)
 	if d := r.reconcile(t.Context(), &old, "create"); d.HasError() {
 		t.Fatal(d)
@@ -76,12 +64,12 @@ func TestHostSecretOnlyReconciliation(t *testing.T) {
 	}
 	for i, expression := range []string{"; source revision v2\n(secrets)", "; source revision v3\n(secrets)"} {
 		plan := tfsdk.Plan(state)
-		if d := plan.SetAttribute(t.Context(), path.Root("blueprint"), privateBlueprint(t, types.StringValue(expression))); d.HasError() {
+		if d := plan.SetAttribute(t.Context(), path.Root("secrets"), types.StringValue(expression)); d.HasError() {
 			t.Fatal(d)
 		}
 		planned := resource.ModifyPlanResponse{Plan: plan}
 		r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: tfsdk.Config(plan), Plan: plan, State: state}, &planned)
-		var next HostModel
+		var next MachineModel
 		if d := planned.Plan.Get(t.Context(), &next); d.HasError() {
 			t.Fatal(d)
 		}
@@ -106,13 +94,13 @@ func TestProvisioningFailurePreventsDeployment(t *testing.T) {
 		"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
 		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
 	})
-	r := &HostResource{client: client}
+	r := &MachineResource{client: client}
 	state := hostState(t, r)
-	var model HostModel
+	var model MachineModel
 	if d := state.Get(t.Context(), &model); d.HasError() {
 		t.Fatal(d)
 	}
-	model.Blueprint = privateBlueprint(t, types.StringValue("private"))
+	model.Secrets = types.StringValue("private")
 	backend.provisionError = errors.New("installation failed")
 	previous := model.DeployedSystem
 	if d := r.reconcile(t.Context(), &model, "create"); !d.HasError() {
@@ -131,7 +119,7 @@ func TestImageProvisioningFailureRequiresManualInstallation(t *testing.T) {
 	r.Schema(t.Context(), resource.SchemaRequest{}, &response)
 	plan := tfsdk.Plan{Schema: response.Schema}
 	const secret = "PRIVATE-PAYLOAD-MARKER"
-	model := ImageModel{Name: types.StringValue("test"), Blueprint: privateBlueprint(t, types.StringValue(secret)), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(nil)}
+	model := ImageModel{Name: types.StringValue("test"), OS: types.StringValue("fixture OS"), Channels: types.StringValue("pinned"), Secrets: types.StringValue(secret), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(nil)}
 	if d := plan.Set(t.Context(), &model); d.HasError() {
 		t.Fatal(d)
 	}
@@ -141,7 +129,7 @@ func TestImageProvisioningFailureRequiresManualInstallation(t *testing.T) {
 		t.Fatalf("expected a manual provisioning warning: %v", created.Diagnostics)
 	}
 	detail := created.Diagnostics[0].Detail()
-	for _, expected := range []string{"authentication cancelled", "not provisioned", "manually install", "blueprint.secrets", "before booting"} {
+	for _, expected := range []string{"authentication cancelled", "not provisioned", "manually install", "secrets", "before booting"} {
 		if !strings.Contains(detail, expected) {
 			t.Fatalf("warning omitted %q: %s", expected, detail)
 		}
@@ -171,12 +159,12 @@ func TestImageProvisioningFailureRequiresManualInstallation(t *testing.T) {
 
 func TestMissingExtensionFailsBeforeBuildOrContact(t *testing.T) {
 	client, backend := fakeClient(t)
-	backend.extensionError = errors.New("install guix secrets in blueprint.channels")
+	backend.extensionError = errors.New("install guix secrets in channels")
 	r := &ImageResource{client: client}
 	var schema resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
 	plan := tfsdk.Plan{Schema: schema.Schema}
-	model := ImageModel{Name: types.StringValue("test"), Blueprint: privateBlueprint(t, types.StringValue("private")), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(nil)}
+	model := ImageModel{Name: types.StringValue("test"), OS: types.StringValue("fixture OS"), Channels: types.StringValue("pinned"), Secrets: types.StringValue("private"), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(nil)}
 	if d := plan.Set(t.Context(), &model); d.HasError() {
 		t.Fatal(d)
 	}
@@ -189,13 +177,13 @@ func TestMissingExtensionFailsBeforeBuildOrContact(t *testing.T) {
 		"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
 		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
 	})
-	host := &HostResource{client: client}
+	host := &MachineResource{client: client}
 	state := hostState(t, host)
-	var machine HostModel
+	var machine MachineModel
 	if d := state.Get(t.Context(), &machine); d.HasError() {
 		t.Fatal(d)
 	}
-	machine.Blueprint = model.Blueprint
+	machine.Secrets = model.Secrets
 	if d := host.reconcile(t.Context(), &machine, "create"); !d.HasError() || backend.attempts != 0 || backend.systemBuilds != 0 {
 		t.Fatal("missing extension did not fail before host contact/build")
 	}
@@ -210,7 +198,7 @@ func TestMissingPrivateImageReleasesBaseRoot(t *testing.T) {
 	if err := os.Symlink("/clean-image", base); err != nil {
 		t.Fatal(err)
 	}
-	model := ImageModel{ID: types.StringValue("11111111111111111111111111111111"), ArtifactPath: types.StringValue(root), StorePath: types.StringValue("/clean-image"), Blueprint: privateBlueprint(t, types.StringValue("private"))}
+	model := ImageModel{ID: types.StringValue("11111111111111111111111111111111"), ArtifactPath: types.StringValue(root), StorePath: types.StringValue("/clean-image"), Secrets: types.StringValue("private")}
 	if err := releaseImage(model); err != nil {
 		t.Fatal(err)
 	}

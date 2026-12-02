@@ -21,7 +21,7 @@ func (c Client) CheckSecrets(ctx context.Context, source Source) error {
 	}
 	defer os.RemoveAll(dir)
 	if _, err := c.invoke(ctx, dir, "secrets", "--help"); err != nil {
-		return fmt.Errorf("guix secrets extension is unavailable: include the terraform-provider-guix channel in blueprint.channels and install it with guix pull; the extension must be available inside the pinned guix time-machine environment: %w", err)
+		return fmt.Errorf("guix secrets extension is unavailable: include the terraform-provider-guix channel in channels and install it with guix pull; the extension must be available inside the pinned guix time-machine environment: %w", err)
 	}
 	return nil
 }
@@ -61,7 +61,7 @@ func (c Client) provision(ctx context.Context, source Source, secrets SecretConf
 		if err != nil {
 			return err
 		}
-		definition, err := deploymentDefinition(source, dir, *destination, identity)
+		definition, err := sshDeploymentDefinition(source, dir, *destination, identity, true)
 		if err != nil {
 			return err
 		}

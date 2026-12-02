@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-func TestAccBlueprintSecretsAndNativeFileTrigger(t *testing.T) {
+func TestAccSecretsAndNativeFileTrigger(t *testing.T) {
 	client, backend := fakeClient(t)
 	sourceFile := filepath.Join(t.TempDir(), "identity")
 	if err := os.WriteFile(sourceFile, []byte("source-v1"), 0600); err != nil {
@@ -25,29 +25,37 @@ provider "guix" {
   artifact_directory = %q
   ssh = { host_key = "host key", private_key = "management key" }
 }
+
 resource "terraform_data" "secret_files" {
   input = { identity = filesha256(%q) }
 }
-resource "guix_blueprint" "server" {
+resource "guix_sources" "server" {
+  source {
+    filename = "public"
+    content = "public data"
+  }
+}
+locals { secrets = %s }
+resource "guix_image" "server" {
   os = "system"
   channels = "pinned"
-  source_files = { "public" = "public data" }
-  secrets = %s
-}
-resource "guix_image" "server" {
-  blueprint = guix_blueprint.server
+  sources = guix_sources.server.path
+  secrets = local.secrets
   lifecycle { replace_triggered_by = [terraform_data.secret_files] }
 }
-resource "guix_host" "server" {
-  hostname = "server.local"
-  blueprint = guix_blueprint.server
+resource "guix_machine" "server" {
+  host_name = "server.local"
+  os = "system"
+  channels = "pinned"
+  sources = guix_sources.server.path
+  secrets = local.secrets
 }
 `, client.ArtifactDirectory, sourceFile, expression)
 	}
 	check := func(expression string, builds, imageProvisions, hostProvisions int) testresource.TestCheckFunc {
 		return func(state *terraform.State) error {
 			image := state.RootModule().Resources["guix_image.server"].Primary.Attributes
-			if image["blueprint.secrets"] != expression {
+			if image["secrets"] != expression {
 				return fmt.Errorf("private Scheme expression was not preserved")
 			}
 			source := guix.Source{Kind: "os", Configuration: "system", Channels: "pinned", System: "x86_64-linux", Files: map[string]string{"public": "public data"}}
@@ -85,11 +93,11 @@ resource "guix_host" "server" {
 			}
 		}, ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 			plancheck.ExpectResourceAction("guix_image.server", plancheck.ResourceActionDestroyBeforeCreate),
-			plancheck.ExpectResourceAction("guix_host.server", plancheck.ResourceActionNoop),
+			plancheck.ExpectResourceAction("guix_machine.server", plancheck.ResourceActionNoop),
 		}}, Check: check("private-v2", 4, 3, 2)},
 		{Config: config(`"private-v2"`), PlanOnly: true, ExpectNonEmptyPlan: false},
 		{Config: config("null"), Check: func(state *terraform.State) error {
-			if state.RootModule().Resources["guix_image.server"].Primary.Attributes["blueprint.secrets"] != "" {
+			if state.RootModule().Resources["guix_image.server"].Primary.Attributes["secrets"] != "" {
 				return fmt.Errorf("removed secrets declaration retained")
 			}
 			return nil

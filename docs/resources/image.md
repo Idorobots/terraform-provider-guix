@@ -13,17 +13,22 @@ Build a Guix System image with pinned channels, then provision attached private 
 ## Example Usage
 
 ```terraform
-resource "guix_blueprint" "server" {
-  os       = file("${path.module}/system.scm")
-  channels = file("${path.module}/channels-lock.scm")
-  source_files = {
-    "management.pub" = tls_private_key.management.public_key_openssh
+resource "guix_sources" "server" {
+  source {
+    filename = "management.pub"
+    content  = tls_private_key.management.public_key_openssh
+  }
+  source_file {
+    filename = "system.scm"
+    path     = "${path.module}/system.scm"
   }
 }
 
 resource "guix_image" "server" {
   name       = "server"
-  blueprint  = guix_blueprint.server
+  sources    = guix_sources.server.path
+  os         = "(load \"system.scm\")"
+  channels   = file("${path.module}/channels-lock.scm")
   image_type = "efi-raw"
   system     = "x86_64-linux"
 
@@ -34,25 +39,15 @@ resource "guix_image" "server" {
   }
 }
 
-# An inline expression may return an image specification. Its definition selects
-# the format, so image_type can be omitted. system.scm returns the embedded OS.
-resource "guix_blueprint" "from_image_specification" {
+# A native image defines its own layout; image_type is only valid with os.
+resource "guix_image" "from_image_specification" {
+  name     = "image-specification"
+  sources  = guix_sources.server.path
+  channels = file("${path.module}/channels-lock.scm")
   image    = <<-SCM
     (use-modules (gnu image) (gnu system image))
     (os->image (load "system.scm") #:type efi-raw-image-type)
   SCM
-  channels = file("${path.module}/channels-lock.scm")
-
-  source_files = {
-    "system.scm"     = file("${path.module}/system.scm")
-    "management.pub" = tls_private_key.management.public_key_openssh
-  }
-}
-
-resource "guix_image" "from_image_specification" {
-  name      = "image-specification"
-  blueprint = guix_blueprint.from_image_specification
-  system    = "x86_64-linux"
 }
 ```
 
@@ -61,12 +56,16 @@ resource "guix_image" "from_image_specification" {
 
 ### Required
 
-- `blueprint` (Attributes) Shared configuration descriptor, normally guix_blueprint.<name>. Contains optional OS, image and machine specifications, pinned channels, supporting sources and a private secrets declaration. Architecture and operation settings belong to this leaf. (see [below for nested schema](#nestedatt--blueprint))
+- `channels` (String) Pinned channels Scheme source, used with guix time-machine.
 
 ### Optional
 
+- `image` (String) Scheme source evaluating to a Guix image record. Supply exactly one of os or image. Filenames require an explicit load expression.
 - `image_type` (String) Guix image type for an operating-system configuration, including types exported by pinned channels. Omit to use the pinned Guix default. An image specification determines its own layout, following native Guix behavior.
 - `name` (String) Operator-visible artifact label. Images appear under artifact_directory/<name>/<id>/, with separate generations for rebuilds.
+- `os` (String) Scheme source evaluating to a Guix os record. Supply exactly one of os or image. Filenames require an explicit load expression.
+- `secrets` (String, Sensitive) Private Scheme secrets declaration, normally guix_secrets.<name>.expression. Evaluated only during provisioning, in the consumer's pinned channels, outside public Guix build inputs. Relative load/source paths use the OpenTofu working directory; use absolute paths for module-local files.
+- `sources` (String) Source directory or tar.gz archive path, normally guix_sources.<name>.path. Relative paths use the OpenTofu working directory.
 - `system` (String) Guix native build system; defaults to x86_64-linux. Foreign-system builds require emulation or offloading. This does not request cross-compilation.
 - `target` (String) GNU target triplet for cross-compiling the image, for example aarch64-linux-gnu. Builds use the runner's native system; host system builds and deployments still use system.
 - `timeouts` (Attributes) Operation deadlines. Defaults: create 2h, update 2h, read 30s. (see [below for nested schema](#nestedatt--timeouts))
@@ -78,23 +77,6 @@ resource "guix_image" "from_image_specification" {
 - `input_digest` (String) Digest of the configuration, channels, system, cross target and source files.
 - `sha256` (String) SHA256 checksum of the image bytes.
 - `store_path` (String) Clean immutable Guix store image path, retained by the adjacent base-image GC root. Contains no provisioned secrets.
-
-<a id="nestedatt--blueprint"></a>
-### Nested Schema for `blueprint`
-
-Required:
-
-- `channels` (String) Pinned channels Scheme source, normally produced by guix describe -f channels. Used with guix time-machine.
-
-Optional:
-
-- `id` (String) Blueprint resource identity. Normally supplied by guix_blueprint.<name>; not a build input.
-- `image` (String) Scheme source evaluating to a Guix image record. Supply raw source, file(), templatefile(), or an explicit (load "..."); filenames are not loaded automatically. Evaluated only by a consuming leaf that selects this specification.
-- `machine` (String) Scheme source evaluating to a Guix machine record. Supply raw source, file(), templatefile(), or an explicit (load "..."); filenames are not loaded automatically. Evaluated only by a consuming leaf that selects this specification.
-- `os` (String) Scheme source evaluating to a Guix operating-system record. Supply raw source, file(), templatefile(), or an explicit (load "..."); filenames are not loaded automatically. Evaluated only by a consuming leaf that selects this specification.
-- `secrets` (String, Sensitive) Private Scheme source evaluating to a (guix secrets) secrets record. Accepts raw source, file(), templatefile(), or an explicit load expression. Evaluated by image and host consumers during apply, outside public Guix build inputs. Relative sources and load expressions use the Terraform working directory; use absolute paths for module-local files. Requires the installed guix secrets extension in the pinned channels. External file changes can trigger image replacement through terraform_data and lifecycle.replace_triggered_by; see the provider's private file provisioning documentation.
-- `source_files` (Map of String) Public supporting files keyed by normalized relative path, including Scheme modules, local assets and encrypted documents. Provider filenames are reserved.
-
 
 <a id="nestedatt--timeouts"></a>
 ### Nested Schema for `timeouts`
