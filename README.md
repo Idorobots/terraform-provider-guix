@@ -339,6 +339,22 @@ initialize other providers separately when this provider is unpublished.
 
 ## Subprocess logs and architecture
 
+Set the provider's `guix_command` to override the local Guix executable and add
+prefix arguments. It defaults to `guix`:
+
+```hcl
+provider "guix" {
+  guix_command = "/opt/guix/bin/guix"
+}
+```
+
+The override replaces only the command prefix for local Guix operations,
+including system builds, deployments and secrets provisioning. The prefix is
+interpreted by `/bin/sh`, with the provider's existing arguments appended
+unchanged. Resource channels still select the pinned time-machine environment.
+For a path containing spaces, quote the executable, for example
+`guix_command = "\"/opt/custom guix/bin/guix\""`.
+
 Guix subprocess stdout/stderr stream as INFO logs. Image builds request
 `--verbosity=3`. Enable `TF_LOG_PROVIDER=INFO` or set `TF_LOG=INFO` and
 `TF_LOG_PATH` to capture them. Private secrets subprocess output and command

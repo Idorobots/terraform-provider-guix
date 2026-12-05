@@ -20,7 +20,9 @@ type Runner interface {
 	Run(context.Context, string, string, ...string) (string, string, error)
 }
 
-type ExecRunner struct{}
+type ExecRunner struct {
+	GuixCommand string
+}
 
 type limitedBuffer struct{ bytes.Buffer }
 
@@ -97,8 +99,12 @@ func (w *subprocessLog) flush() {
 	}
 }
 
-func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (string, string, error) {
+func (r ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if name == "guix" && r.GuixCommand != "" && r.GuixCommand != "guix" {
+		// Substitute only the command prefix; pass provider arguments unchanged.
+		cmd = exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", "exec " + r.GuixCommand + ` "$@"`, name}, args...)...)
+	}
 	done := make(chan struct{})
 	cmd.Dir = dir
 	// Guix starts builders and inferior Guile processes. Cancel the whole group.

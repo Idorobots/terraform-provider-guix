@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,70 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-log/tflogtest"
 )
+
+func TestGuixCommandOverride(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "program directory")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(directory, "guix")
+	arguments := filepath.Join(directory, "arguments")
+	const store = "/gnu/store/00000000000000000000000000000000-system"
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$GUIX_TEST_ARGUMENTS\"\nprintf '"+store+"\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GUIX_TEST_ARGUMENTS", arguments)
+	for _, tc := range []struct {
+		name, command string
+		prefix        []string
+	}{
+		{name: "default"},
+		{name: "explicit default", command: "guix"},
+		{name: "command prefix", command: "env guix"},
+		{name: "custom program with arguments", command: "'" + program + "' --test-option --", prefix: []string{"--test-option", "--"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{Runner: ExecRunner{GuixCommand: tc.command}}
+			got, err := client.BuildSystem(t.Context(), Source{Configuration: "(operating-system)", Channels: "pinned", System: "x86_64-linux"})
+			if err != nil || got != store {
+				t.Fatalf("build output changed: path=%q err=%v", got, err)
+			}
+			data, err := os.ReadFile(arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+			if len(args) != len(tc.prefix)+10 || !slices.Equal(args[:len(tc.prefix)], tc.prefix) {
+				t.Fatalf("command prefix changed: %q", args)
+			}
+			args = args[len(tc.prefix):]
+			dir := filepath.Dir(args[2])
+			want := []string{"time-machine", "-C", filepath.Join(dir, "channels.scm"), "--", "system", "-L", dir,
+				"build", "--system=x86_64-linux", filepath.Join(dir, "configuration.scm")}
+			if !slices.Equal(args, want) {
+				t.Fatalf("pinned build arguments changed: got %q want %q", args, want)
+			}
+		})
+	}
+}
+
+func TestGuixCommandOverridePreservesArguments(t *testing.T) {
+	// Provider arguments are positional parameters, not part of the shell prefix.
+	args := []string{"path with spaces", `"quoted"`, "$(exit 1)", "semi;colon", ""}
+	out, stderr, err := (ExecRunner{GuixCommand: `printf '%s\000'`}).Run(t.Context(), "", "guix", args...)
+	if err != nil || stderr != "" || out != strings.Join(args, "\x00")+"\x00" {
+		t.Fatalf("arguments were reinterpreted: stdout=%q stderr=%q err=%v", out, stderr, err)
+	}
+	out, _, err = (ExecRunner{GuixCommand: "false"}).Run(t.Context(), "", "sh", "-c", "printf original")
+	if err != nil || out != "original" {
+		t.Fatalf("override affected a non-Guix command: %q %v", out, err)
+	}
+	_, stderr, err = (ExecRunner{GuixCommand: "sh -c 'printf failure >&2; exit 7'"}).Run(t.Context(), "", "guix")
+	if err == nil || stderr != "failure" {
+		t.Fatalf("override lost the command failure: stderr=%q err=%v", stderr, err)
+	}
+}
 
 type subprocessTestLogs struct {
 	sync.Mutex

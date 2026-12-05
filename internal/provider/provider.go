@@ -36,6 +36,7 @@ type Client struct {
 
 type ProviderModel struct {
 	ArtifactDirectory types.String `tfsdk:"artifact_directory"`
+	GuixCommand       types.String `tfsdk:"guix_command"`
 	SSH               types.Object `tfsdk:"ssh"`
 }
 
@@ -48,6 +49,7 @@ func (p *GuixProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp 
 		MarkdownDescription: "Build Guix System images and reconcile manually commissioned hosts through mDNS and SSH. Requires a Linux runner, Guix, and Avahi.",
 		Attributes: map[string]schema.Attribute{
 			"artifact_directory": schema.StringAttribute{Optional: true, MarkdownDescription: "Persistent local directory for private image artifacts and per-resource clean-image GC roots. Defaults to .guix-artifacts under the OpenTofu working directory."},
+			"guix_command":       schema.StringAttribute{Optional: true, MarkdownDescription: "Command prefix used in place of guix for local Guix operations. Defaults to guix. The prefix is interpreted by /bin/sh; provider arguments are appended unchanged. Resource channels still select the pinned time-machine environment."},
 			"ssh": schema.SingleNestedAttribute{Optional: true, MarkdownDescription: "Default SSH credentials, also used for hostname imports. Host resources may override the entire object.", Attributes: map[string]schema.Attribute{
 				"user":          schema.StringAttribute{Optional: true, MarkdownDescription: "SSH user. Defaults to root; other users require passwordless sudo for Guix deployment."},
 				"port":          schema.Int64Attribute{Optional: true, MarkdownDescription: "SSH port. Defaults to 22."},
@@ -65,6 +67,10 @@ func (p *GuixProvider) Configure(ctx context.Context, req provider.ConfigureRequ
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	command := model.GuixCommand.ValueString()
+	if command == "" {
+		command = "guix"
+	}
 	dir := model.ArtifactDirectory.ValueString()
 	if dir == "" {
 		dir = ".guix-artifacts"
@@ -76,7 +82,7 @@ func (p *GuixProvider) Configure(ctx context.Context, req provider.ConfigureRequ
 	}
 	client := p.client
 	if client == nil {
-		runner := guix.ExecRunner{}
+		runner := guix.ExecRunner{GuixCommand: command}
 		client = &Client{Guix: guix.Client{Runner: runner}, Resolver: discovery.Avahi{Runner: runner}, Inspector: remote.SSH{}}
 	}
 	// Copy rather than mutate a shared test client across provider instances.
