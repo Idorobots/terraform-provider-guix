@@ -20,9 +20,9 @@ Add this repository to your channels and pin its commit:
 
 Install with `guix pull -C channels.scm`. For Terraform, include the channel in
 each machine/image's `channels` as well: the extension must be discoverable inside the
-pinned `guix time-machine` environment. When secrets are configured, the provider
-checks this during apply immediately before provisioning, after building an image
-or reconfiguring a machine. It does not bundle, extract, or inject extension code.
+pinned `guix time-machine` environment. The provider runs provisioning after
+building an image or reconfiguring a machine; a missing extension fails that
+provisioning step. It does not bundle, extract, or inject extension code.
 
 For checkout development, normal Guix extension discovery can be configured by
 the caller:

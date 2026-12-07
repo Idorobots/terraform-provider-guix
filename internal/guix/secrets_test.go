@@ -105,19 +105,6 @@ func TestProvisioningWorkspaceIsolation(t *testing.T) {
 	}
 }
 
-func TestMissingSecretsExtensionHint(t *testing.T) {
-	c := Client{Runner: runnerFunc(func(_ context.Context, _ string, binary string, args ...string) (string, string, error) {
-		if binary != "guix" || !slices.Contains(args, "--help") || !slices.Contains(args, "secrets") {
-			t.Fatal("not checking installed extension")
-		}
-		return "", "unknown command", errors.New("unavailable")
-	})}
-	err := c.CheckSecrets(t.Context(), Source{Configuration: "system", Channels: "pinned"})
-	if err == nil || !strings.Contains(err.Error(), "channels") || !strings.Contains(err.Error(), "guix pull") {
-		t.Fatalf("missing installation hint: %v", err)
-	}
-}
-
 func TestPrivateSchemeCLIIsInterpretedAndErrorsAreRedacted(t *testing.T) {
 	if os.Getenv("GUIX_EVALUATION") != "1" {
 		t.Skip("set GUIX_EVALUATION=1 for installed Guix command evaluation")

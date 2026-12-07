@@ -137,6 +137,9 @@ func TestImageProvisioningFailureRequiresManualInstallation(t *testing.T) {
 	if strings.Contains(detail, secret) {
 		t.Fatal("warning exposed private contents")
 	}
+	if backend.builds != 1 || backend.imageProvisions != 1 {
+		t.Fatalf("builds=%d provisions=%d, want provisioning attempted after build", backend.builds, backend.imageProvisions)
+	}
 	if d := created.State.Get(t.Context(), &model); d.HasError() {
 		t.Fatal(d)
 	}
@@ -154,62 +157,6 @@ func TestImageProvisioningFailureRequiresManualInstallation(t *testing.T) {
 	r.Read(t.Context(), resource.ReadRequest{State: created.State}, &refreshed)
 	if refreshed.Diagnostics.HasError() {
 		t.Fatalf("fallback does not survive refresh: %v", refreshed.Diagnostics)
-	}
-}
-
-func TestImageMissingExtensionWarnsAfterBuild(t *testing.T) {
-	client, backend := fakeClient(t)
-	backend.extensionError = errors.New("install guix secrets in channels")
-	r := &ImageResource{client: client}
-	var schema resource.SchemaResponse
-	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
-	plan := tfsdk.Plan{Schema: schema.Schema}
-	model := ImageModel{Name: types.StringValue("test"), OS: types.StringValue("fixture OS"), Channels: types.StringValue("pinned"), Secrets: types.StringValue("private"), System: types.StringValue("x86_64-linux"), Timeouts: imageTimeoutValues(nil)}
-	if d := plan.Set(t.Context(), &model); d.HasError() {
-		t.Fatal(d)
-	}
-	created := resource.CreateResponse{State: tfsdk.State{Schema: schema.Schema}}
-	r.Create(t.Context(), resource.CreateRequest{Plan: plan}, &created)
-	if created.Diagnostics.HasError() || created.Diagnostics.WarningsCount() != 1 {
-		t.Fatalf("expected a missing-extension warning: %v", created.Diagnostics)
-	}
-	detail := created.Diagnostics[0].Detail()
-	for _, expected := range []string{"install guix secrets in channels", "not provisioned", "manually install", "before booting"} {
-		if !strings.Contains(detail, expected) {
-			t.Fatalf("warning omitted %q: %s", expected, detail)
-		}
-	}
-	if backend.builds != 1 || backend.imageProvisions != 0 {
-		t.Fatalf("builds=%d provisions=%d, want build before warning and no provisioning", backend.builds, backend.imageProvisions)
-	}
-	if d := created.State.Get(t.Context(), &model); d.HasError() {
-		t.Fatal(d)
-	}
-	if resolved, err := filepath.EvalSymlinks(model.ArtifactPath.ValueString()); err != nil || resolved != model.StorePath.ValueString() {
-		t.Fatal("fallback did not retain the clean image")
-	}
-}
-
-func TestMachineMissingExtensionFailsAfterReconfiguration(t *testing.T) {
-	client, backend := fakeClient(t)
-	backend.extensionError = errors.New("install guix secrets in channels")
-	backend.observed = "/gnu/store/00000000000000000000000000000000-other"
-	client.SSH = types.ObjectValueMust(objectAttributeTypes(t, sshSchema().GetType()), map[string]attr.Value{
-		"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
-		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
-	})
-	r := &MachineResource{client: client}
-	state := hostState(t, r)
-	var model MachineModel
-	if d := state.Get(t.Context(), &model); d.HasError() {
-		t.Fatal(d)
-	}
-	model.Secrets = types.StringValue("private")
-	if d := r.reconcile(t.Context(), &model, "create"); !d.HasError() {
-		t.Fatal("missing extension did not fail")
-	}
-	if backend.deployments != 1 || backend.hostProvisions != 0 {
-		t.Fatalf("deployments=%d provisions=%d, want reconfiguration before the failure and no provisioning", backend.deployments, backend.hostProvisions)
 	}
 }
 

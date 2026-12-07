@@ -230,12 +230,3 @@ func TestSubprocessSecretsOutputIsNotLogged(t *testing.T) {
 		t.Fatalf("secret output was lost or logged: %v", err)
 	}
 }
-
-func TestSubprocessSecretsPreflightOutputIsLogged(t *testing.T) {
-	var logs bytes.Buffer
-	ctx := tflogtest.RootLogger(t.Context(), &logs)
-	out, stderr, err := (ExecRunner{}).Run(ctx, "", "sh", "-c", `printf 'preparing pinned Guix\n' >&2`, "secrets", "--help")
-	if err != nil || out != "" || stderr != "preparing pinned Guix\n" || !strings.Contains(logs.String(), "preparing pinned Guix") {
-		t.Fatalf("preflight progress was lost: %v", err)
-	}
-}

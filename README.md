@@ -192,20 +192,19 @@ references, with no SOPS/age dependency. Generated keys and inline contents are
 tracked naturally. Sensitive declarations, keys and SSH credentials remain in
 OpenTofu state; temporary private workspaces are removed after the operation.
 
-When secrets are configured, the provider checks extension availability
-immediately before provisioning. It runs `guix secrets image` after building the
-clean image and `guix secrets deploy` after any required machine
+When secrets are configured, the provider runs `guix secrets image` after
+building the clean image and `guix secrets deploy` after any required machine
 reconfiguration. These commands install root-owned files; they do not activate
 services or reconfigure systems. Parent directories created for private files use
 `0700`. Writes reject symlink parents/leaves on images and are atomic per file.
 Removing a declaration or destroying a resource does not delete already installed
 remote files.
 
-If the extension is missing or image provisioning fails, retain the clean image
-and warn that declared files must be installed manually before booting.
-Cancellation, deadlines, and failed running-machine provisioning remain errors.
-Machine reconfiguration runs before provisioning; failed provisioning is reported
-afterwards and does not advance state.
+If image provisioning fails, including when the extension is missing, retain the
+clean image and warn that declared files must be installed manually before
+booting. Cancellation, deadlines, and failed running-machine provisioning remain
+errors. Machine reconfiguration runs before provisioning; failed provisioning is
+reported afterwards and does not advance state.
 
 ### External secret files
 

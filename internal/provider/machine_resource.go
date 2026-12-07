@@ -196,12 +196,6 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 			return diagnostics
 		}
 	}
-	if hasSecrets(model.Secrets) {
-		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
-			diagnostics.AddError("Guix secrets extension unavailable", err.Error())
-			return diagnostics
-		}
-	}
 	if err := r.client.Guix.ProvisionHost(ctx, s, secrets, d); err != nil {
 		diagnostics.AddError("Guix secret provisioning failed", err.Error())
 		return diagnostics

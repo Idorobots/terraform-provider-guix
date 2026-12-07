@@ -128,9 +128,8 @@ func (r ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (
 	var out limitedBuffer
 	var stderr diagnosticBuffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if !slices.Contains(args, "secrets") || slices.Contains(args, "--help") {
+	if !slices.Contains(args, "secrets") {
 		// Private Scheme evaluated by guix secrets may print sensitive contents.
-		// Its --help preflight evaluates no secrets; retain time-machine progress.
 		stdoutLog := &subprocessLog{ctx: ctx, command: name, stream: "stdout"}
 		stderrLog := &subprocessLog{ctx: ctx, command: name, stream: "stderr"}
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(&out, stdoutLog), io.MultiWriter(&stderr, stderrLog)

@@ -75,7 +75,6 @@ type fakeBackend struct {
 	imageProvisions, hostProvisions             int
 	provisionError                              error
 	installedSecrets                            guix.SecretConfiguration
-	extensionError                              error
 	systemBuilds                                int
 }
 
@@ -133,10 +132,6 @@ func (f *fakeBackend) BuildImage(ctx context.Context, s guix.Source, imageType, 
 	}
 	checksum, err := guix.Checksum(ctx, image)
 	return image, checksum, err
-}
-
-func (f *fakeBackend) CheckSecrets(context.Context, guix.Source) error {
-	return f.extensionError
 }
 
 func (f *fakeBackend) ProvisionImage(ctx context.Context, _ guix.Source, secrets guix.SecretConfiguration, _, _ string, input, output string) (string, error) {
