@@ -23,7 +23,14 @@ func TestProviderGuixCommand(t *testing.T) {
 			p := &GuixProvider{}
 			var schema frameworkprovider.SchemaResponse
 			p.Schema(t.Context(), frameworkprovider.SchemaRequest{}, &schema)
-			sshType := schema.Schema.Attributes["ssh"].GetType().(types.ObjectType)
+			sshAttribute, ok := schema.Schema.Attributes["ssh"]
+			if !ok {
+				t.Fatal("missing ssh attribute")
+			}
+			sshType, ok := sshAttribute.GetType().(types.ObjectType)
+			if !ok {
+				t.Fatal("SSH schema is not an object")
+			}
 			state := tfsdk.State{Schema: schema.Schema}
 			model := ProviderModel{
 				ArtifactDirectory: types.StringValue(t.TempDir()),
@@ -40,8 +47,19 @@ func TestProviderGuixCommand(t *testing.T) {
 			if response.Diagnostics.HasError() {
 				t.Fatal(response.Diagnostics)
 			}
-			client := response.ResourceData.(*Client).Guix.(guix.Client)
-			if got := client.Runner.(guix.ExecRunner).GuixCommand; got != tc.want {
+			configured, ok := response.ResourceData.(*Client)
+			if !ok {
+				t.Fatalf("unexpected resource data type %T", response.ResourceData)
+			}
+			client, ok := configured.Guix.(guix.Client)
+			if !ok {
+				t.Fatalf("unexpected backend type %T", configured.Guix)
+			}
+			runner, ok := client.Runner.(guix.ExecRunner)
+			if !ok {
+				t.Fatalf("unexpected runner type %T", client.Runner)
+			}
+			if got := runner.GuixCommand; got != tc.want {
 				t.Fatalf("Guix command = %q, want %q", got, tc.want)
 			}
 		})

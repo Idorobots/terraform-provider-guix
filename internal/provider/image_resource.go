@@ -152,12 +152,6 @@ func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
-	if hasSecrets(m.Secrets) {
-		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
-			result.AddError("Guix secrets extension unavailable", err.Error())
-			return result
-		}
-	}
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		result.AddError("Generate image identity", err.Error())
@@ -187,15 +181,25 @@ func (r *ImageResource) build(ctx context.Context, m *ImageModel, operation stri
 		return result
 	}
 	if hasSecrets(m.Secrets) {
-		var provisionedChecksum string
-		provisionedChecksum, err = r.client.Guix.ProvisionImage(ctx, s, secrets, m.ImageType.ValueString(), m.Target.ValueString(), store, root)
-		if err == nil {
-			checksum = provisionedChecksum
-		} else if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			result.AddWarning("Image secrets not provisioned", fmt.Sprintf("Secrets were not provisioned in the image. You must manually install the files declared in secrets at their configured destinations before booting.\n\n%s", err))
-			// Discard any failed output and retain the clean image.
-			if err = os.Remove(root); err == nil || errors.Is(err, os.ErrNotExist) {
-				err = os.Symlink(store, root)
+		var provisionErr error
+		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
+			provisionErr = err
+		} else {
+			var provisionedChecksum string
+			provisionedChecksum, provisionErr = r.client.Guix.ProvisionImage(ctx, s, secrets, m.ImageType.ValueString(), m.Target.ValueString(), store, root)
+			if provisionErr == nil {
+				checksum = provisionedChecksum
+			}
+		}
+		if provisionErr != nil {
+			if ctx.Err() == nil && !errors.Is(provisionErr, context.Canceled) && !errors.Is(provisionErr, context.DeadlineExceeded) {
+				result.AddWarning("Image secrets not provisioned", fmt.Sprintf("Secrets were not provisioned in the image. You must manually install the files declared in secrets at their configured destinations before booting.\n\n%s", provisionErr))
+				// Discard any failed output and retain the clean image.
+				if err = os.Remove(root); err == nil || errors.Is(err, os.ErrNotExist) {
+					err = os.Symlink(store, root)
+				}
+			} else {
+				err = provisionErr
 			}
 		}
 	} else {

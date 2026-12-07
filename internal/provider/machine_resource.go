@@ -165,12 +165,6 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 	}
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
-	if hasSecrets(model.Secrets) {
-		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
-			diagnostics.AddError("Guix secrets extension unavailable", err.Error())
-			return diagnostics
-		}
-	}
 	tflog.Info(ctx, "Waiting for manually commissioned Guix host", map[string]any{
 		"hostname": model.Hostname.ValueString(), "instructions": "Boot a Guix System installation with mDNS and the configured SSH access.",
 		"timeout": duration.String(),
@@ -191,10 +185,6 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 			return diagnostics
 		}
 	}
-	if err := r.client.Guix.ProvisionHost(ctx, s, secrets, d); err != nil {
-		diagnostics.AddError("Guix secret provisioning failed", err.Error())
-		return diagnostics
-	}
 	if observed != expected {
 		if err := r.client.Guix.Deploy(ctx, s, d); err != nil {
 			diagnostics.AddError("Guix deployment failed", err.Error())
@@ -205,6 +195,16 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 			diagnostics.AddError("Verify Guix deployment", err.Error())
 			return diagnostics
 		}
+	}
+	if hasSecrets(model.Secrets) {
+		if err := r.client.Guix.CheckSecrets(ctx, s); err != nil {
+			diagnostics.AddError("Guix secrets extension unavailable", err.Error())
+			return diagnostics
+		}
+	}
+	if err := r.client.Guix.ProvisionHost(ctx, s, secrets, d); err != nil {
+		diagnostics.AddError("Guix secret provisioning failed", err.Error())
+		return diagnostics
 	}
 	model.ID = types.StringValue(model.Hostname.ValueString())
 	model.IPv4, model.SystemPath = types.StringValue(d.Address), types.StringValue(observed)
