@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/SpartanWorks/terraform-provider-guix/internal/discovery"
@@ -51,6 +53,36 @@ type TimeoutsModel struct {
 }
 
 func NewMachineResource() resource.Resource { return &MachineResource{} }
+
+func machineSystemRoot(artifactDirectory, hostname string) string {
+	return filepath.Join(artifactDirectory, "machines", hostname, "system")
+}
+
+func releaseSystemRoot(root, system string) error {
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("expected a Guix system GC-root symlink")
+	}
+	target, err := os.Readlink(root)
+	if err != nil {
+		return err
+	}
+	if system != "" && target != system {
+		return fmt.Errorf("GC root no longer refers to the deployed system")
+	}
+	if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_ = os.Remove(filepath.Dir(root))
+	return nil
+}
+
 func (*MachineResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_machine"
 }
@@ -68,7 +100,7 @@ func (*MachineResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	attrs["system_path"] = computedString("Currently observed /run/current-system store path.", false)
 	attrs["deployed_system"] = computedString("Last successfully reconciled system store path. Retained during refresh to detect rollback drift.", false)
 	attrs["deployment_revision"] = computedString("Source digest of the last successful reconciliation.", false)
-	resp.Schema = schema.Schema{MarkdownDescription: "A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy only forgets the host.", Attributes: attrs}
+	resp.Schema = schema.Schema{MarkdownDescription: "A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy forgets the host and releases its local system GC root.", Attributes: attrs}
 }
 func (r *MachineResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
@@ -179,7 +211,7 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 		expected = cachedSystem[0]
 	}
 	if expected == "" {
-		expected, err = r.client.Guix.BuildSystem(ctx, s)
+		expected, err = r.client.Guix.BuildSystem(ctx, s, machineSystemRoot(r.client.ArtifactDirectory, model.Hostname.ValueString()))
 		if err != nil {
 			diagnostics.AddError("Build desired Guix system", err.Error())
 			return diagnostics
@@ -338,7 +370,17 @@ func hostPublicInputsChanged(plan, old MachineModel) bool {
 	s, known, diagnostics := plan.source()
 	return diagnostics.HasError() || !known || !plan.SSH.Equal(old.SSH) || old.DeploymentRevision.ValueString() != s.Digest()
 }
-func (*MachineResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
+func (r *MachineResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var model MachineModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	root := machineSystemRoot(r.client.ArtifactDirectory, model.Hostname.ValueString())
+	if err := releaseSystemRoot(root, model.DeployedSystem.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Release Guix system GC root", err.Error())
+	}
+}
 func (*MachineResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if !discovery.ValidHostname(req.ID) {
 		resp.Diagnostics.AddError("Invalid import ID", "Use an mDNS hostname ending in .local.")

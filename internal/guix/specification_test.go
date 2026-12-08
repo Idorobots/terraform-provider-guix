@@ -147,7 +147,7 @@ func TestSpecificationEvaluation(t *testing.T) {
 					} else if tc.kind == "image" {
 						_, _, err = client.BuildImage(t.Context(), source, "", "", filepath.Join(t.TempDir(), "image"))
 					} else {
-						_, err = client.BuildSystem(t.Context(), source)
+						_, err = client.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
 					}
 					if !called {
 						t.Fatal("definition was not evaluated")

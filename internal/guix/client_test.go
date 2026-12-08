@@ -61,7 +61,7 @@ func TestGuixSubcommandLoadPath(t *testing.T) {
 			return err
 		}},
 		{"build", "system", "build", func(c Client) error {
-			_, err := c.BuildSystem(t.Context(), source)
+			_, err := c.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
 			return err
 		}},
 		{"deploy", "deploy", "", func(c Client) error {
@@ -156,7 +156,7 @@ func TestPinnedDeploymentAndWorkspaceCleanup(t *testing.T) {
 	runner := &recordingRunner{t: t}
 	client := Client{Runner: runner}
 	source := Source{Configuration: "(operating-system)", Channels: "pinned", System: "x86_64-linux", Files: map[string]string{"modules/example.scm": "module"}}
-	_, err := client.BuildSystem(t.Context(), source)
+	_, err := client.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
 	if err != nil {
 		t.Fatal(err)
 	}

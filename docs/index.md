@@ -25,7 +25,7 @@ provider "guix" {
 
 ### Optional
 
-- `artifact_directory` (String) Persistent local directory for private image artifacts and per-resource clean-image GC roots. Defaults to .guix-artifacts under the OpenTofu working directory.
+- `artifact_directory` (String) Persistent local directory for private image artifacts and per-resource image/system GC roots. Defaults to .guix-artifacts under the OpenTofu working directory.
 - `guix_command` (String) Command prefix used in place of guix for local Guix operations. Defaults to guix. The prefix is interpreted by /bin/sh; provider arguments are appended unchanged. Resource channels still select the pinned time-machine environment.
 - `ssh` (Attributes) Default SSH credentials, also used for hostname imports. Host resources may override the entire object. (see [below for nested schema](#nestedatt--ssh))
 

@@ -246,6 +246,9 @@ controls ordering; timestamps would cause work on every apply.
   changes in place. Secret-only changes reuse the last deployed system path and
   install files without rebuilding/reconfiguring it, including already-matching
   machines on create.
+- Each successful system build is retained by
+  `artifact_directory/machines/<host_name>/system`, an independent GC root for
+  the complete desired system closure.
 - Refresh retains observed and successfully deployed system paths separately.
   Out-of-band rollback schedules reconciliation. An interrupted create inspects
   the live system and deploys only when necessary.
@@ -253,7 +256,8 @@ controls ordering; timestamps would cause work on every apply.
   state. The next apply waits for it again. Authentication failures, host-key
   mismatches, malformed responses, cancellation and broken discovery tooling
   report errors and preserve state.
-- Destroying a machine only forgets it; it does not shut down, wipe or uninstall.
+- Destroying a machine forgets it and releases its local system GC root; it does
+  not shut down, wipe or uninstall the host.
 
 New-machine plans check mDNS and warn when manual commissioning is needed.
 Discovery failures are reported separately. Apply logs commissioning guidance at

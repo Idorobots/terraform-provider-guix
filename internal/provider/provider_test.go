@@ -96,11 +96,21 @@ func (f *fakeBackend) Inspect(context.Context, guix.Destination) (string, error)
 	return f.observed, f.inspectError
 }
 func desired(s guix.Source) string { return "/gnu/store/" + s.Digest()[:32] + "-system" }
-func (f *fakeBackend) BuildSystem(_ context.Context, s guix.Source) (string, error) {
+func (f *fakeBackend) BuildSystem(_ context.Context, s guix.Source, root string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.systemBuilds++
-	return desired(s), nil
+	system := desired(s)
+	if root != "" {
+		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+			return "", err
+		}
+		_ = os.Remove(root)
+		if err := os.Symlink(system, root); err != nil {
+			return "", err
+		}
+	}
+	return system, nil
 }
 func (f *fakeBackend) Deploy(_ context.Context, s guix.Source, _ guix.Destination) error {
 	f.mu.Lock()

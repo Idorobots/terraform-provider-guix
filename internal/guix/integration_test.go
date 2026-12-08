@@ -65,7 +65,7 @@ func TestIntegrationGuix(t *testing.T) {
 	if len(checksum) != 64 {
 		t.Fatalf("invalid checksum: %s", checksum)
 	}
-	expected, err := client.BuildSystem(t.Context(), source)
+	expected, err := client.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
 	if err != nil {
 		t.Fatal(err)
 	}

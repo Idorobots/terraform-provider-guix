@@ -5,6 +5,8 @@ package provider
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -138,5 +140,37 @@ func TestConsumerSchemas(t *testing.T) {
 				t.Fatalf("legacy host input %q is still present", name)
 			}
 		}
+	}
+}
+
+func TestMachineSystemRoot(t *testing.T) {
+	directory := t.TempDir()
+	root := machineSystemRoot(directory, "node.local")
+	want := filepath.Join(directory, "machines", "node.local", "system")
+	if root != want {
+		t.Fatalf("system root = %q, want %q", root, want)
+	}
+	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	system := "/gnu/store/00000000000000000000000000000000-system"
+	if err := os.Symlink(system, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseSystemRoot(root, system); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("system root retained: %v", err)
+	}
+}
+
+func TestReleaseSystemRootRejectsMismatch(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "system")
+	if err := os.Symlink("/gnu/store/00000000000000000000000000000000-system", root); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseSystemRoot(root, "/gnu/store/11111111111111111111111111111111-system"); err == nil {
+		t.Fatal("released a root pointing at a different system")
 	}
 }

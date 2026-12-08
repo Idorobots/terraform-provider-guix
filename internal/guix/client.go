@@ -48,7 +48,7 @@ func (s Source) ImageDigest(target string) string {
 // Backend makes Guix operations independently testable from Terraform and SSH.
 type Backend interface {
 	BuildImage(context.Context, Source, string, string, string) (string, string, error)
-	BuildSystem(context.Context, Source) (string, error)
+	BuildSystem(context.Context, Source, string) (string, error)
 	Deploy(context.Context, Source, Destination) error
 	ProvisionImage(context.Context, Source, SecretConfiguration, string, string, string, string) (string, error)
 	ProvisionHost(context.Context, Source, SecretConfiguration, Destination) error
@@ -181,13 +181,21 @@ func Checksum(ctx context.Context, path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (c Client) BuildSystem(ctx context.Context, source Source) (string, error) {
+func (c Client) BuildSystem(ctx context.Context, source Source, root string) (string, error) {
 	dir, err := workspace(source)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	out, err := c.invoke(ctx, dir, "system", "build", "--system="+source.System, filepath.Join(dir, "configuration.scm"))
+	args := []string{"build", "--system=" + source.System}
+	if root != "" {
+		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+			return "", err
+		}
+		args = append(args, "--root="+root)
+	}
+	args = append(args, filepath.Join(dir, "configuration.scm"))
+	out, err := c.invoke(ctx, dir, "system", args...)
 	if err != nil {
 		return "", err
 	}
