@@ -243,21 +243,28 @@ controls ordering; timestamps would cause work on every apply.
 - Comparisons use last-applied public fingerprints, not the current contents of
   a previous mutable source path. Secret contents do not enter those fingerprints.
 - Machines reconcile specification, channels, sources, architecture and SSH
-  changes in place. Secret-only changes reuse the last deployed system path and
-  install files without rebuilding/reconfiguring it, including already-matching
-  machines on create.
-- Each successful system build is retained by
-  `artifact_directory/machines/<host_name>/system`, an independent GC root for
-  the complete desired system closure.
-- Refresh retains observed and successfully deployed system paths separately.
-  Out-of-band rollback schedules reconciliation. An interrupted create inspects
-  the live system and deploys only when necessary.
+  changes in place by running pinned `guix deploy` directly. Guix handles the
+  necessary builds, deployment checks, activation and remote system generations.
+  The provider does not run a preliminary `guix system build`, compare against a
+  separately built expected system, or create local system GC roots.
+- The selected OS's opt-in build policy applies during image construction and
+  throughout deployment when the pinned channels include its implementation.
+  Images retain their clean-image GC roots; deployed system generations are
+  protected by Guix on the remote host.
+- OpenTofu input changes determine when deployment runs. Unchanged inputs and
+  timeout-only edits do not deploy. Secret-only changes install files without
+  deploying again; initial create always runs deployment before provisioning.
+- Refresh reports the observed system path and retains the path recorded after
+  the last successful deployment. An out-of-band rollback updates the observation
+  without scheduling deployment. A failed/interrupted deployment is retried by
+  invoking `guix deploy` again; existing store outputs can be reused by Guix.
 - After the read timeout, an unreachable machine is absent and removed from
   state. The next apply waits for it again. Authentication failures, host-key
   mismatches, malformed responses, cancellation and broken discovery tooling
   report errors and preserve state.
-- Destroying a machine forgets it and releases its local system GC root; it does
-  not shut down, wipe or uninstall the host.
+- Destroying a machine only forgets it; it does not shut down, wipe or uninstall
+  the host. Legacy local system roots from older provider versions are no longer
+  used or managed.
 
 New-machine plans check mDNS and warn when manual commissioning is needed.
 Discovery failures are reported separately. Apply logs commissioning guidance at
@@ -307,9 +314,9 @@ make generate
 ```
 
 Acceptance tests run real OpenTofu against injected Guix/discovery/SSH backends,
-without hardware. They cover discovery, import, drift, dependent images,
-deadlines, independent artifacts, binary staging, secrets, source refresh and
-targeted isolation. `TF_ACC=1 go test ./internal/provider` defaults to `tofu` and
+without hardware. They cover discovery, import, observation-only refresh,
+dependent images, deadlines, independent artifacts, binary staging, secrets,
+source refresh and targeted isolation. `TF_ACC=1 go test ./internal/provider` defaults to `tofu` and
 `registry.opentofu.org/spartanworks/guix`. `TOFU` selects another OpenTofu binary.
 Documentation generation uses OpenTofu and does not download Terraform.
 
@@ -354,7 +361,7 @@ provider "guix" {
 ```
 
 The override replaces only the command prefix for local Guix operations,
-including system builds, deployments and secrets provisioning. The prefix is
+including image builds, deployments and secrets provisioning. The prefix is
 interpreted by `/bin/sh`, with the provider's existing arguments appended
 unchanged. Resource channels still select the pinned time-machine environment.
 For a path containing spaces, quote the executable, for example

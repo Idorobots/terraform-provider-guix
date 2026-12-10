@@ -67,7 +67,7 @@ resource "guix_image" "from_image_specification" {
 - `secrets` (String, Sensitive) Private Scheme secrets declaration, normally guix_secrets.<name>.expression. Evaluated only during provisioning, in the consumer's pinned channels, outside public Guix build inputs. Relative load/source paths use the OpenTofu working directory; use absolute paths for module-local files.
 - `sources` (String) Source directory or tar.gz archive path, normally guix_sources.<name>.path. Relative paths use the OpenTofu working directory.
 - `system` (String) Guix native build system; defaults to x86_64-linux. Foreign-system builds require emulation or offloading. This does not request cross-compilation.
-- `target` (String) GNU target triplet for cross-compiling the image, for example aarch64-linux-gnu. Builds use the runner's native system; host system builds and deployments still use system.
+- `target` (String) GNU target triplet for cross-compiling the image, for example aarch64-linux-gnu. Builds use the runner's native system; machine deployments still use system.
 - `timeouts` (Attributes) Operation deadlines. Defaults: create 2h, update 2h, read 30s. (see [below for nested schema](#nestedatt--timeouts))
 
 ### Read-Only

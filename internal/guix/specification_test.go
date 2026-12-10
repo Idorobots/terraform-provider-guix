@@ -144,10 +144,8 @@ func TestSpecificationEvaluation(t *testing.T) {
 					var err error
 					if operation == "deploy" {
 						err = client.Deploy(t.Context(), source, Destination{Address: "192.0.2.1", User: "root", Port: 22, IdentityFile: "/tmp/fixture-identity", HostKey: "fixture-host-key"})
-					} else if tc.kind == "image" {
-						_, _, err = client.BuildImage(t.Context(), source, "", "", filepath.Join(t.TempDir(), "image"))
 					} else {
-						_, err = client.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
+						_, _, err = client.BuildImage(t.Context(), source, "", "", filepath.Join(t.TempDir(), "image"))
 					}
 					if !called {
 						t.Fatal("definition was not evaluated")

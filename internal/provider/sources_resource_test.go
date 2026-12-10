@@ -71,7 +71,7 @@ func TestMachineCommissioningInfoLog(t *testing.T) {
 		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
 	})
 	var logs bytes.Buffer
-	if d := r.reconcile(tflogtest.RootLogger(t.Context(), &logs), &model, "create"); d.HasError() {
+	if d := r.reconcile(tflogtest.RootLogger(t.Context(), &logs), &model, "create", true); d.HasError() {
 		t.Fatal(d)
 	}
 	s, _, _ := model.source()

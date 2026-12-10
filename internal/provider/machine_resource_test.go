@@ -5,12 +5,14 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/SpartanWorks/terraform-provider-guix/internal/discovery"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -78,10 +80,6 @@ func TestHostCommissioningPlanWarning(t *testing.T) {
 					t.Fatal(diagnostics)
 				}
 			}
-			// Keep observations equal so an existing host has no drift to reconcile.
-			if diagnostics := plan.SetAttribute(t.Context(), path.Root("system_path"), types.StringValue("desired")); diagnostics.HasError() {
-				t.Fatal(diagnostics)
-			}
 			state.Raw = plan.Raw
 			if tc.create {
 				state.RemoveResource(t.Context())
@@ -143,34 +141,108 @@ func TestConsumerSchemas(t *testing.T) {
 	}
 }
 
-func TestMachineSystemRoot(t *testing.T) {
-	directory := t.TempDir()
-	root := machineSystemRoot(directory, "node.local")
-	want := filepath.Join(directory, "machines", "node.local", "system")
-	if root != want {
-		t.Fatalf("system root = %q, want %q", root, want)
-	}
-	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
-		t.Fatal(err)
-	}
-	system := "/gnu/store/00000000000000000000000000000000-system"
-	if err := os.Symlink(system, root); err != nil {
-		t.Fatal(err)
-	}
-	if err := releaseSystemRoot(root, system); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("system root retained: %v", err)
+func TestMachineDeployOnlyLifecycle(t *testing.T) {
+	for _, legacyRoot := range []bool{false, true} {
+		t.Run(fmt.Sprint("legacy root=", legacyRoot), func(t *testing.T) {
+			client, backend := fakeClient(t)
+			client.SSH = types.ObjectValueMust(objectAttributeTypes(t, sshSchema().GetType()), map[string]attr.Value{
+				"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
+				"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
+			})
+			r := &MachineResource{client: client}
+			state := hostState(t, r)
+			var model MachineModel
+			if d := state.Get(t.Context(), &model); d.HasError() {
+				t.Fatal(d)
+			}
+			source, _, _ := model.source()
+			backend.observed = desired(source)
+			// Guix, not a provider-side build, determines the deployed system path.
+			backend.observedAfterDeploy = "/gnu/store/11111111111111111111111111111111-system"
+			root := filepath.Join(client.ArtifactDirectory, "machines", "node.local", "system")
+			if legacyRoot {
+				if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("/legacy-system", root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			created := resource.CreateResponse{State: tfsdk.State{Schema: state.Schema}}
+			r.Create(t.Context(), resource.CreateRequest{Plan: tfsdk.Plan(state)}, &created)
+			if created.Diagnostics.HasError() {
+				t.Fatal(created.Diagnostics)
+			}
+			if d := created.State.Get(t.Context(), &model); d.HasError() {
+				t.Fatal(d)
+			}
+			if backend.deployments != 1 || model.DeployedSystem.ValueString() != backend.observedAfterDeploy || !model.SystemPath.Equal(model.DeployedSystem) {
+				t.Fatalf("create did not deploy and record the observed system: deployments=%d model=%+v", backend.deployments, model)
+			}
+			plan := tfsdk.Plan(created.State)
+			if d := plan.SetAttribute(t.Context(), path.Root("os"), types.StringValue("updated OS")); d.HasError() {
+				t.Fatal(d)
+			}
+			planned := resource.ModifyPlanResponse{Plan: plan}
+			r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Plan: plan, State: created.State}, &planned)
+			updated := resource.UpdateResponse{State: created.State}
+			r.Update(t.Context(), resource.UpdateRequest{Plan: planned.Plan, State: created.State}, &updated)
+			if updated.Diagnostics.HasError() || backend.deployments != 2 {
+				t.Fatalf("public input change did not deploy: %v, deployments=%d", updated.Diagnostics, backend.deployments)
+			}
+			var deleted resource.DeleteResponse
+			r.Delete(t.Context(), resource.DeleteRequest{State: updated.State}, &deleted)
+			if deleted.Diagnostics.HasError() || backend.deployments != 2 {
+				t.Fatalf("destroy performed machine operations: %v", deleted.Diagnostics)
+			}
+			if legacyRoot {
+				if target, err := os.Readlink(root); err != nil || target != "/legacy-system" {
+					t.Fatalf("machine lifecycle touched the legacy root: target=%q err=%v", target, err)
+				}
+			} else if entries, err := os.ReadDir(client.ArtifactDirectory); err != nil || len(entries) != 0 {
+				t.Fatalf("machine lifecycle created local artifacts: entries=%v err=%v", entries, err)
+			}
+		})
 	}
 }
 
-func TestReleaseSystemRootRejectsMismatch(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "system")
-	if err := os.Symlink("/gnu/store/00000000000000000000000000000000-system", root); err != nil {
-		t.Fatal(err)
+func TestMachineRefreshDoesNotScheduleDeployment(t *testing.T) {
+	client, backend := fakeClient(t)
+	client.SSH = types.ObjectValueMust(objectAttributeTypes(t, sshSchema().GetType()), map[string]attr.Value{
+		"host_key": types.StringValue("host key"), "private_key": types.StringValue("management key"),
+		"identity_file": types.StringNull(), "user": types.StringNull(), "port": types.Int64Null(),
+	})
+	r := &MachineResource{client: client}
+	state := hostState(t, r)
+	var model MachineModel
+	if d := state.Get(t.Context(), &model); d.HasError() {
+		t.Fatal(d)
 	}
-	if err := releaseSystemRoot(root, "/gnu/store/11111111111111111111111111111111-system"); err == nil {
-		t.Fatal("released a root pointing at a different system")
+	source, _, _ := model.source()
+	model.DeploymentRevision = types.StringValue(source.Digest())
+	if d := state.Set(t.Context(), &model); d.HasError() {
+		t.Fatal(d)
+	}
+	refreshed := resource.ReadResponse{State: state}
+	r.Read(t.Context(), resource.ReadRequest{State: state}, &refreshed)
+	if refreshed.Diagnostics.HasError() {
+		t.Fatal(refreshed.Diagnostics)
+	}
+	if d := refreshed.State.Get(t.Context(), &model); d.HasError() {
+		t.Fatal(d)
+	}
+	if model.SystemPath.ValueString() != backend.observed || model.DeployedSystem.ValueString() != "desired" {
+		t.Fatalf("refresh did not preserve the observed and last-deployed paths: %+v", model)
+	}
+	plan := tfsdk.Plan(refreshed.State)
+	planned := resource.ModifyPlanResponse{Plan: plan}
+	r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Plan: plan, State: refreshed.State}, &planned)
+	if planned.Diagnostics.HasError() || !planned.Plan.Raw.Equal(refreshed.State.Raw) {
+		t.Fatalf("observed system change scheduled reconciliation: %v", planned.Diagnostics)
+	}
+	updated := resource.UpdateResponse{State: refreshed.State}
+	r.Update(t.Context(), resource.UpdateRequest{Plan: planned.Plan, State: refreshed.State}, &updated)
+	if updated.Diagnostics.HasError() || backend.deployments != 0 {
+		t.Fatalf("unchanged inputs triggered deployment: %v, deployments=%d", updated.Diagnostics, backend.deployments)
 	}
 }

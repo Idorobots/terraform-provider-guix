@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/SpartanWorks/terraform-provider-guix/internal/discovery"
@@ -54,35 +52,6 @@ type TimeoutsModel struct {
 
 func NewMachineResource() resource.Resource { return &MachineResource{} }
 
-func machineSystemRoot(artifactDirectory, hostname string) string {
-	return filepath.Join(artifactDirectory, "machines", hostname, "system")
-}
-
-func releaseSystemRoot(root, system string) error {
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		return fmt.Errorf("expected a Guix system GC-root symlink")
-	}
-	target, err := os.Readlink(root)
-	if err != nil {
-		return err
-	}
-	if system != "" && target != system {
-		return fmt.Errorf("GC root no longer refers to the deployed system")
-	}
-	if err := os.Remove(root); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	_ = os.Remove(filepath.Dir(root))
-	return nil
-}
-
 func (*MachineResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_machine"
 }
@@ -94,13 +63,13 @@ func (*MachineResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	attrs["timeouts"] = schema.SingleNestedAttribute{Optional: true, MarkdownDescription: "Operation deadlines. Defaults: create 45m, read 30s, update 30m. An unreachable host is absent after the read deadline.", Attributes: map[string]schema.Attribute{
 		"create": schema.StringAttribute{Optional: true, MarkdownDescription: "Commissioning and initial reconciliation timeout.", Validators: []validator.String{stringCheck("positive duration")}},
 		"read":   schema.StringAttribute{Optional: true, MarkdownDescription: "Reachability and refresh timeout.", Validators: []validator.String{stringCheck("positive duration")}},
-		"update": schema.StringAttribute{Optional: true, MarkdownDescription: "Deployment and verification timeout.", Validators: []validator.String{stringCheck("positive duration")}},
+		"update": schema.StringAttribute{Optional: true, MarkdownDescription: "Deployment, provisioning and state observation timeout.", Validators: []validator.String{stringCheck("positive duration")}},
 	}}
 	attrs["ipv4_address"] = computedString("Currently discovered IPv4 address. Unknown during configuration changes because deployment can change networking.", false)
 	attrs["system_path"] = computedString("Currently observed /run/current-system store path.", false)
-	attrs["deployed_system"] = computedString("Last successfully reconciled system store path. Retained during refresh to detect rollback drift.", false)
+	attrs["deployed_system"] = computedString("System store path observed after the last successful deployment. Retained during refresh for reporting; differences do not trigger deployment.", false)
 	attrs["deployment_revision"] = computedString("Source digest of the last successful reconciliation.", false)
-	resp.Schema = schema.Schema{MarkdownDescription: "A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy forgets the host and releases its local system GC root.", Attributes: attrs}
+	resp.Schema = schema.Schema{MarkdownDescription: "A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot, then runs pinned guix deploy; public input changes deploy again. Guix handles building, activation and remote system generations. No preliminary system build or local system GC root is created. Secret-only changes provision files without deploying. Unreachable hosts are removed from state after the read timeout. Destroy only forgets the host.", Attributes: attrs}
 }
 func (r *MachineResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
@@ -135,7 +104,7 @@ func hostTimeout(ctx context.Context, object types.Object, operation string) (ti
 
 // Wait retries only reachability failures; authentication, host keys, malformed
 // responses and broken tooling are surfaced immediately without discarding state.
-func (r *MachineResource) wait(ctx context.Context, hostname string, d guix.Destination, expected string) (guix.Destination, string, error) {
+func (r *MachineResource) wait(ctx context.Context, hostname string, d guix.Destination) (guix.Destination, string, error) {
 	for {
 		if ctx.Err() != nil {
 			return d, "", fmt.Errorf("%w: %s", discovery.ErrUnavailable, hostname)
@@ -148,22 +117,16 @@ func (r *MachineResource) wait(ctx context.Context, hostname string, d guix.Dest
 			observed, err = r.client.Inspector.Inspect(attempt, d)
 		}
 		cancel()
-		if err == nil && (expected == "" || observed == expected) {
+		if err == nil {
 			return d, observed, nil
 		}
 		if err != nil && !errors.Is(err, discovery.ErrUnavailable) {
 			return d, "", err
 		}
-		if err == nil && expected != "" {
-			tflog.Debug(ctx, "Waiting for deployed Guix system", map[string]any{"observed": observed, "expected": expected})
-		}
 		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			if expected != "" {
-				return d, "", fmt.Errorf("deployment verification timed out waiting for %s", expected)
-			}
 			return d, "", fmt.Errorf("%w: %s", discovery.ErrUnavailable, hostname)
 		case <-timer.C:
 		}
@@ -182,7 +145,7 @@ func (*MachineResource) ValidateConfig(ctx context.Context, req resource.Validat
 	}
 }
 
-func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, operation string, cachedSystem ...string) diag.Diagnostics {
+func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, operation string, deploy bool) diag.Diagnostics {
 	d, diagnostics := destination(ctx, model.SSH, r.client.SSH)
 	s, known, sourceDiagnostics := model.source()
 	diagnostics.Append(sourceDiagnostics...)
@@ -201,30 +164,19 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 		"hostname": model.Hostname.ValueString(), "instructions": "Boot a Guix System installation with mDNS and the configured SSH access.",
 		"timeout": duration.String(),
 	})
-	d, observed, err := r.wait(ctx, model.Hostname.ValueString(), d, "")
+	d, observed, err := r.wait(ctx, model.Hostname.ValueString(), d)
 	if err != nil {
 		diagnostics.AddError("Guix host unavailable", err.Error())
 		return diagnostics
 	}
-	expected := ""
-	if len(cachedSystem) != 0 {
-		expected = cachedSystem[0]
-	}
-	if expected == "" {
-		expected, err = r.client.Guix.BuildSystem(ctx, s, machineSystemRoot(r.client.ArtifactDirectory, model.Hostname.ValueString()))
-		if err != nil {
-			diagnostics.AddError("Build desired Guix system", err.Error())
-			return diagnostics
-		}
-	}
-	if observed != expected {
+	if deploy {
 		if err := r.client.Guix.Deploy(ctx, s, d); err != nil {
 			diagnostics.AddError("Guix deployment failed", err.Error())
 			return diagnostics
 		}
-		d, observed, err = r.wait(ctx, model.Hostname.ValueString(), d, expected)
+		d, observed, err = r.wait(ctx, model.Hostname.ValueString(), d)
 		if err != nil {
-			diagnostics.AddError("Verify Guix deployment", err.Error())
+			diagnostics.AddError("Read deployed Guix host", err.Error())
 			return diagnostics
 		}
 	}
@@ -234,7 +186,10 @@ func (r *MachineResource) reconcile(ctx context.Context, model *MachineModel, op
 	}
 	model.ID = types.StringValue(model.Hostname.ValueString())
 	model.IPv4, model.SystemPath = types.StringValue(d.Address), types.StringValue(observed)
-	model.DeployedSystem, model.DeploymentRevision = types.StringValue(expected), types.StringValue(s.Digest())
+	if deploy {
+		model.DeployedSystem = types.StringValue(observed)
+	}
+	model.DeploymentRevision = types.StringValue(s.Digest())
 	return diagnostics
 }
 
@@ -244,7 +199,7 @@ func (r *MachineResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.reconcile(ctx, &model, "create")...)
+	resp.Diagnostics.Append(r.reconcile(ctx, &model, "create", true)...)
 	if !resp.Diagnostics.HasError() {
 		resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 	}
@@ -256,12 +211,8 @@ func (r *MachineResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if hostNeedsReconcile(model, old) {
-		cached := ""
-		if s, known, diagnostics := model.source(); known && !diagnostics.HasError() && s.Digest() == old.DeploymentRevision.ValueString() {
-			cached = old.DeployedSystem.ValueString()
-		}
-		resp.Diagnostics.Append(r.reconcile(ctx, &model, "update", cached)...)
+	if hostInputsChanged(model, old) {
+		resp.Diagnostics.Append(r.reconcile(ctx, &model, "update", hostPublicInputsChanged(model, old))...)
 	} else {
 		model.IPv4, model.SystemPath, model.DeployedSystem, model.DeploymentRevision = old.IPv4, old.SystemPath, old.DeployedSystem, old.DeploymentRevision
 	}
@@ -284,7 +235,7 @@ func (r *MachineResource) Read(ctx context.Context, req resource.ReadRequest, re
 	}
 	readCtx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
-	d, observed, err := r.wait(readCtx, model.Hostname.ValueString(), d, "")
+	d, observed, err := r.wait(readCtx, model.Hostname.ValueString(), d)
 	if ctx.Err() != nil {
 		resp.Diagnostics.AddError("Host refresh cancelled", ctx.Err().Error())
 		return
@@ -346,20 +297,14 @@ func (r *MachineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	needsReconcile := hostNeedsReconcile(model, old)
-	inputsChanged := hostPublicInputsChanged(model, old)
+	publicInputsChanged := hostPublicInputsChanged(model, old)
+	inputsChanged := hostInputsChanged(model, old)
 	for name, value := range map[string]types.String{"ipv4_address": old.IPv4, "system_path": old.SystemPath, "deployed_system": old.DeployedSystem, "deployment_revision": old.DeploymentRevision} {
-		if needsReconcile && (name != "ipv4_address" || inputsChanged) {
-			// This also requests reconciliation after an external rollback, when
-			// the only state change is a computed observation.
+		if publicInputsChanged || (inputsChanged && name == "system_path") {
 			value = types.StringUnknown()
 		}
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), value)...)
 	}
-}
-
-func hostNeedsReconcile(plan, old MachineModel) bool {
-	return hostInputsChanged(plan, old) || !old.SystemPath.Equal(old.DeployedSystem)
 }
 
 func hostInputsChanged(plan, old MachineModel) bool {
@@ -370,17 +315,7 @@ func hostPublicInputsChanged(plan, old MachineModel) bool {
 	s, known, diagnostics := plan.source()
 	return diagnostics.HasError() || !known || !plan.SSH.Equal(old.SSH) || old.DeploymentRevision.ValueString() != s.Digest()
 }
-func (r *MachineResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var model MachineModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	root := machineSystemRoot(r.client.ArtifactDirectory, model.Hostname.ValueString())
-	if err := releaseSystemRoot(root, model.DeployedSystem.ValueString()); err != nil {
-		resp.Diagnostics.AddError("Release Guix system GC root", err.Error())
-	}
-}
+func (*MachineResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
 func (*MachineResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if !discovery.ValidHostname(req.ID) {
 		resp.Diagnostics.AddError("Invalid import ID", "Use an mDNS hostname ending in .local.")

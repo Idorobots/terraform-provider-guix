@@ -64,8 +64,8 @@ resource "guix_machine" "server" {
 			}
 			backend.mu.Lock()
 			defer backend.mu.Unlock()
-			if backend.builds != builds || backend.systemBuilds != 1 || backend.deployments != 1 || backend.imageProvisions != imageProvisions || backend.hostProvisions != hostProvisions {
-				return fmt.Errorf("builds=%d system builds=%d deployments=%d image provisions=%d host provisions=%d", backend.builds, backend.systemBuilds, backend.deployments, backend.imageProvisions, backend.hostProvisions)
+			if backend.builds != builds || backend.deployments != 1 || backend.imageProvisions != imageProvisions || backend.hostProvisions != hostProvisions {
+				return fmt.Errorf("builds=%d deployments=%d image provisions=%d host provisions=%d", backend.builds, backend.deployments, backend.imageProvisions, backend.hostProvisions)
 			}
 			if backend.installedSecrets.Expression != expression {
 				return fmt.Errorf("host secret declaration was not updated")

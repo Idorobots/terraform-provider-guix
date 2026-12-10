@@ -41,28 +41,23 @@ func TestGuixCommandOverride(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := Client{Runner: ExecRunner{GuixCommand: tc.command}}
-			root := filepath.Join(t.TempDir(), "system")
-			got, err := client.BuildSystem(t.Context(), Source{Configuration: "(operating-system)", Channels: "pinned", System: "x86_64-linux"}, root)
-			if err != nil || got != store {
-				t.Fatalf("build output changed: path=%q err=%v", got, err)
-			}
-			if info, err := os.Stat(filepath.Dir(root)); err != nil || !info.IsDir() {
-				t.Fatalf("system root parent was not created: %v", err)
+			err := client.Deploy(t.Context(), Source{Configuration: "(operating-system)", Channels: "pinned", System: "x86_64-linux"}, Destination{IdentityFile: "/tmp/identity"})
+			if err != nil {
+				t.Fatalf("deployment failed: %v", err)
 			}
 			data, err := os.ReadFile(arguments)
 			if err != nil {
 				t.Fatal(err)
 			}
 			args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
-			if len(args) != len(tc.prefix)+11 || !slices.Equal(args[:len(tc.prefix)], tc.prefix) {
+			if len(args) != len(tc.prefix)+8 || !slices.Equal(args[:len(tc.prefix)], tc.prefix) {
 				t.Fatalf("command prefix changed: %q", args)
 			}
 			args = args[len(tc.prefix):]
 			dir := filepath.Dir(args[2])
-			want := []string{"time-machine", "-C", filepath.Join(dir, "channels.scm"), "--", "system", "-L", dir,
-				"build", "--system=x86_64-linux", "--root=" + root, filepath.Join(dir, "configuration.scm")}
+			want := []string{"time-machine", "-C", filepath.Join(dir, "channels.scm"), "--", "deploy", "-L", dir, filepath.Join(dir, "machines.scm")}
 			if !slices.Equal(args, want) {
-				t.Fatalf("pinned build arguments changed: got %q want %q", args, want)
+				t.Fatalf("pinned deployment arguments changed: got %q want %q", args, want)
 			}
 		})
 	}

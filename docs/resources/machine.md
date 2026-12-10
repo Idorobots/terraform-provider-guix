@@ -3,12 +3,12 @@
 page_title: "guix_machine Resource - guix"
 subcategory: ""
 description: |-
-  A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy forgets the host and releases its local system GC root.
+  A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot, then runs pinned guix deploy; public input changes deploy again. Guix handles building, activation and remote system generations. No preliminary system build or local system GC root is created. Secret-only changes provision files without deploying. Unreachable hosts are removed from state after the read timeout. Destroy only forgets the host.
 ---
 
 # guix_machine (Resource)
 
-A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot and reconciles the desired system; updates use pinned guix deploy. Unreachable hosts are removed from state after the read timeout. Destroy forgets the host and releases its local system GC root.
+A reachable Guix installation discovered via mDNS. Create waits for manual flashing/boot, then runs pinned guix deploy; public input changes deploy again. Guix handles building, activation and remote system generations. No preliminary system build or local system GC root is created. Secret-only changes provision files without deploying. Unreachable hosts are removed from state after the read timeout. Destroy only forgets the host.
 
 ## Example Usage
 
@@ -55,7 +55,7 @@ resource "guix_machine" "server" {
 
 ### Read-Only
 
-- `deployed_system` (String) Last successfully reconciled system store path. Retained during refresh to detect rollback drift.
+- `deployed_system` (String) System store path observed after the last successful deployment. Retained during refresh for reporting; differences do not trigger deployment.
 - `deployment_revision` (String) Source digest of the last successful reconciliation.
 - `id` (String) Stable hostname-based identity.
 - `ipv4_address` (String) Currently discovered IPv4 address. Unknown during configuration changes because deployment can change networking.
@@ -83,7 +83,7 @@ Optional:
 
 - `create` (String) Commissioning and initial reconciliation timeout.
 - `read` (String) Reachability and refresh timeout.
-- `update` (String) Deployment and verification timeout.
+- `update` (String) Deployment, provisioning and state observation timeout.
 
 ## Import
 

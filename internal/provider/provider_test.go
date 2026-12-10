@@ -68,6 +68,7 @@ type fakeBackend struct {
 	directory                                   string
 	address, observed                           string
 	addressAfterDeploy                          string
+	observedAfterDeploy                         string
 	imageType                                   string
 	deployments, builds, attempts, failAttempts int
 	resolveError, inspectError                  error
@@ -75,7 +76,6 @@ type fakeBackend struct {
 	imageProvisions, hostProvisions             int
 	provisionError                              error
 	installedSecrets                            guix.SecretConfiguration
-	systemBuilds                                int
 }
 
 func (f *fakeBackend) Resolve(context.Context, string) (string, error) {
@@ -96,27 +96,14 @@ func (f *fakeBackend) Inspect(context.Context, guix.Destination) (string, error)
 	return f.observed, f.inspectError
 }
 func desired(s guix.Source) string { return "/gnu/store/" + s.Digest()[:32] + "-system" }
-func (f *fakeBackend) BuildSystem(_ context.Context, s guix.Source, root string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.systemBuilds++
-	system := desired(s)
-	if root != "" {
-		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
-			return "", err
-		}
-		_ = os.Remove(root)
-		if err := os.Symlink(system, root); err != nil {
-			return "", err
-		}
-	}
-	return system, nil
-}
 func (f *fakeBackend) Deploy(_ context.Context, s guix.Source, _ guix.Destination) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deployments++
 	f.observed = desired(s)
+	if f.observedAfterDeploy != "" {
+		f.observed = f.observedAfterDeploy
+	}
 	if f.addressAfterDeploy != "" {
 		f.address = f.addressAfterDeploy
 		f.addressAfterDeploy = ""
@@ -298,8 +285,10 @@ resource "guix_image" "worker" {
 			backend.mu.Lock()
 			backend.observed = "/gnu/store/00000000000000000000000000000000-system"
 			backend.mu.Unlock()
-		}, Config: config("v2"), Check: check(3, 2)},
-		{PreConfig: func() { backend.mu.Lock(); backend.address = "192.0.2.2"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_machine.controller", "ipv4_address", "192.0.2.2"), check(3, 3))},
+		}, Config: config("v2"), ConfigPlanChecks: testresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction("guix_machine.controller", plancheck.ResourceActionNoop),
+		}}, Check: check(2, 2)},
+		{PreConfig: func() { backend.mu.Lock(); backend.address = "192.0.2.2"; backend.mu.Unlock() }, Config: config("v2"), Check: testresource.ComposeTestCheckFunc(testresource.TestCheckResourceAttr("guix_machine.controller", "ipv4_address", "192.0.2.2"), check(2, 3))},
 		{PreConfig: func() {
 			roots, err := filepath.Glob(filepath.Join(client.ArtifactDirectory, "*", "*", "image"))
 			if err == nil {
@@ -313,7 +302,7 @@ resource "guix_image" "worker" {
 			if err := os.Remove(roots[0]); err != nil {
 				t.Fatal(err)
 			}
-		}, Config: config("v2"), Check: check(3, 4)},
+		}, Config: config("v2"), Check: check(2, 4)},
 	}})
 }
 
@@ -333,8 +322,8 @@ resource "guix_machine" "server" {
 		{Config: config, Check: func(_ *terraform.State) error {
 			backend.mu.Lock()
 			defer backend.mu.Unlock()
-			if backend.deployments != 1 {
-				return fmt.Errorf("retry repeated an already activated deployment: %d deployments", backend.deployments)
+			if backend.deployments != 2 {
+				return fmt.Errorf("retry did not invoke Guix deployment again: %d deployments", backend.deployments)
 			}
 			return nil
 		}},

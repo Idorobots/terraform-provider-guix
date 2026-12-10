@@ -60,10 +60,6 @@ func TestGuixSubcommandLoadPath(t *testing.T) {
 			_, _, err := c.BuildImage(t.Context(), source, "mbr-raw", "", filepath.Join(t.TempDir(), "image"))
 			return err
 		}},
-		{"build", "system", "build", func(c Client) error {
-			_, err := c.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
-			return err
-		}},
 		{"deploy", "deploy", "", func(c Client) error {
 			return c.Deploy(t.Context(), source, Destination{IdentityFile: "/tmp/identity"})
 		}},
@@ -156,13 +152,12 @@ func TestPinnedDeploymentAndWorkspaceCleanup(t *testing.T) {
 	runner := &recordingRunner{t: t}
 	client := Client{Runner: runner}
 	source := Source{Configuration: "(operating-system)", Channels: "pinned", System: "x86_64-linux", Files: map[string]string{"modules/example.scm": "module"}}
-	_, err := client.BuildSystem(t.Context(), source, filepath.Join(t.TempDir(), "system"))
+	err := client.Deploy(t.Context(), source, Destination{Address: "192.0.2.1", User: "root", Port: 22, PrivateKey: "private", HostKey: "ssh-ed25519 public"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.Deploy(t.Context(), source, Destination{Address: "192.0.2.1", User: "root", Port: 22, PrivateKey: "private", HostKey: "ssh-ed25519 public"})
-	if err != nil {
-		t.Fatal(err)
+	if runner.calls != 1 {
+		t.Fatalf("deployment must invoke Guix exactly once: %d calls", runner.calls)
 	}
 	for _, expected := range []string{"managed-host-environment-type", `(host-name "192.0.2.1")`, `(host-key "ssh-ed25519 public")`, `(port 22)`} {
 		if !strings.Contains(runner.definition, expected) {

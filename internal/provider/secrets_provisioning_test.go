@@ -53,11 +53,11 @@ func TestHostSecretOnlyReconciliation(t *testing.T) {
 	old.Secrets = types.StringValue("; source revision v1\n(secrets)")
 	s, _, _ := old.source()
 	backend.observed = desired(s)
-	if d := r.reconcile(t.Context(), &old, "create"); d.HasError() {
+	if d := r.reconcile(t.Context(), &old, "create", true); d.HasError() {
 		t.Fatal(d)
 	}
-	if backend.hostProvisions != 1 || backend.deployments != 0 {
-		t.Fatal("already-matching system skipped provisioning or was reconfigured")
+	if backend.hostProvisions != 1 || backend.deployments != 1 {
+		t.Fatal("create did not deploy and provision the already-matching system")
 	}
 	if d := state.Set(t.Context(), &old); d.HasError() {
 		t.Fatal(d)
@@ -82,7 +82,7 @@ func TestHostSecretOnlyReconciliation(t *testing.T) {
 			t.Fatal(response.Diagnostics)
 		}
 		state = response.State
-		if backend.systemBuilds != 1 || backend.deployments != 0 || backend.hostProvisions != i+2 || backend.installedSecrets.Expression != expression {
+		if backend.deployments != 1 || backend.hostProvisions != i+2 || backend.installedSecrets.Expression != expression {
 			t.Fatal("secret-only update rebuilt/reconfigured or lost its revision comment")
 		}
 	}
@@ -103,7 +103,7 @@ func TestProvisioningFailureAfterReconfiguration(t *testing.T) {
 	model.Secrets = types.StringValue("private")
 	backend.provisionError = errors.New("installation failed")
 	previous := model.DeployedSystem
-	if d := r.reconcile(t.Context(), &model, "create"); !d.HasError() {
+	if d := r.reconcile(t.Context(), &model, "create", true); !d.HasError() {
 		t.Fatal("provisioning failure was ignored")
 	}
 	if backend.deployments != 1 || backend.hostProvisions != 1 || !model.DeployedSystem.Equal(previous) {
